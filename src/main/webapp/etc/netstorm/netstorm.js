@@ -25,8 +25,12 @@ import {
 } from './assets/menu-assets.js';
 import { KOREAN_BUNDLE, buildKoreanSupport } from './assets/korean-assets.js';
 import { buildJapaneseSupport } from './assets/japanese-assets.js';
+import { buildEuropeanSupport, EUROPEAN_LANGUAGES } from './assets/european-assets.js';
+import { EUROPEAN_UI } from './assets/european-ui.js';
 import { JAPANESE_BUNDLE, JAPANESE_FONT_FAMILY } from './assets/japanese-asset-config.js';
 import { createJapaneseGlyphRasterizer } from './platform/japanese-font.js';
+import { createGamePlatform, getPlatformStorage, createPlatformColorMapFiles } from './platform/game-platform.js';
+import { invokeHostExtension } from './platform/host-extensions.js';
 import { KOREAN_FONT_FAMILY } from './assets/korean-font-config.js';
 import { AudioSystem, createAudioContext, volumeStepToCentibels } from './audio/audio-system.js';
 import { SoundList } from './audio/sound-list.js';
@@ -49,7 +53,7 @@ import { captureSessionStateDump, formatSessionStateDump } from './core/session-
 import { handleAllianceRequestInput } from './core/raw-player-participation.js';
 import { createSoundState, SoundPlayer } from './audio/sound-player.js';
 import { WebSoundDevice } from './audio/web-sound-device.js';
-import { IndexedSurface } from './render/indexed-surface.js';
+import { IndexedSurface, fitImageToHeight } from './render/indexed-surface.js';
 import { IndexedPresenter, normalizeScaling } from './render/presenter.js';
 import { GameAgentHost } from './platform/game-agent-host.js';
 import { installWebMcp } from './platform/webmcp-tools.js';
@@ -61,7 +65,7 @@ import { appendRendererCloudDirty, refreshRendererCloudBackground } from './rend
 import { CampaignRendererDrawing } from './render/campaign-renderer-drawing.js';
 import { GumpRedraw } from './render/gump-redraw.js';
 import { GumpDrawState, GumpPixelTarget, setGumpDrawClip } from './render/gump-draw.js';
-import { Settings, findSettingKey, getLocalStorage } from './platform/settings.js';
+import { Settings, findSettingKey } from './platform/settings.js';
 import { Progress, isProgressKey } from './platform/progress.js';
 import { reportGameError } from './platform/error-reporting.js';
 import { BrowserInputPoll } from './platform/browser-input-poll.js';
@@ -83,7 +87,6 @@ import { ClientNsInfoGlobals } from './core/client-ns-info-globals.js';
 import { QuickHelpPopupState } from './ui/quick-help-popup-state.js';
 import { ClientKencloudGlobals } from './core/client-kencloud-globals.js';
 import { ClientColorSortInput } from './core/client-color-sort-input.js';
-import { MemoryColorMapFiles } from './core/color-map-files.js';
 import { ClientHtmlWindowGlobals } from './core/client-html-window-globals.js';
 import { ClientConnectionGlobals } from './core/client-connection-globals.js';
 import { ClientConnectionActivityGlobals } from './core/client-connection-activity-globals.js';
@@ -175,7 +178,7 @@ import { MOD_LIMITS } from './modding/mod-api.js';
 import { ModPanel, MOD_PANEL_TARGET, modPanelTexts } from './ui/mod-panel.js';
 import { PRODUCT_RESET_ALL_CONFIRMED_TARGET, PRODUCT_RESET_ALL_TARGET } from './assets/product.js';
 import { createCanvasGlyphRasterizer } from './platform/glyph-rasterizer.js';
-import { MainMenuScreen } from './ui/main-menu.js';
+import { MainMenuScreen, drawMainMenuBackground } from './ui/main-menu.js';
 import { ClientGumpRoot } from './ui/client-gump-root.js';
 import { TITLE_SCREEN_COUNT, titleScreenIndexAt, titleScreenOrigin, titleScreenRgba } from './ui/title-screens.js';
 import { CHAT_FORMAT_COPY_LIMIT, CHAT_FORMAT_FRONT_VTABLE, chatFormatKey } from './ui/chat-format-dialog.js';
@@ -308,6 +311,8 @@ export function normalizeStartMinWaitMs(value, fallback = START_MIN_WAIT_MS) {
 // 웹 전용 화면(로딩·오류·클릭하여 시작)의 언어별 문구이다. 원본 메인 메뉴의 버튼 라벨은 원본 글꼴로 그리므로 여기에 없다.
 // 모르는 언어는 영어로 대체한다. (2026-10-23 WB01, 2026-10-23 WB03-M1: 임시 메뉴 문구 제거)
 const TEXTS = Object.freeze({
+    // 공통 ui.json의 웹 시작/오류 문구이며 기존 언어의 키는 보존한다.
+    ...Object.fromEntries(Object.entries(EUROPEAN_UI).map(([language, ui]) => [language, ui.boot])),
     english: Object.freeze({
         title: 'NetStorm',
         loading: 'Loading...',
@@ -409,12 +414,15 @@ export function computeLayout(
     devicePixelRatio = 1,
     aspect = AUTO_ASPECT,
     maxCanvasPixels = DEFAULT_MAX_CANVAS_PIXELS,
+    logicalSize = null,
 ) {
     const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
-    const mode = pickScreenMode(containerWidth, containerHeight, aspect);
+    const mode = logicalSize ? pickScreenMode(logicalSize.width, logicalSize.height, AUTO_ASPECT) : pickScreenMode(containerWidth, containerHeight, aspect);
     // 고DPI 기기에서도 창의 CSS 크기에 맞춰 논리 좌표를 고른다. 기기 픽셀 배율은 Canvas 내부 크기에만 반영한다.
     const large = mode.name === '4:3' && containerWidth >= LARGE_CLASSIC_SIZE.width && containerHeight >= LARGE_CLASSIC_SIZE.height;
-    const { width, height } = large ? LARGE_CLASSIC_SIZE : mode;
+    // 명시 호스트의 논리 크기는 창 크기/DPR와 분리한다. 기본null은 기존 자동 화면비 정책 그대로다.
+    if (logicalSize !== null && (!Number.isInteger(logicalSize.width) || !Number.isInteger(logicalSize.height) || logicalSize.width < 1 || logicalSize.height < 1 || logicalSize.width > 1280 || logicalSize.height > 1024)) throw new RangeError('호스트 논리 화면 크기가 올바르지 않습니다.');
+    const { width, height } = logicalSize ?? (large ? LARGE_CLASSIC_SIZE : mode);
     const hidden = {
         visible: false,
         mode: mode.name,
@@ -492,7 +500,7 @@ export function clientToLogical(clientX, clientY, rect, logicalWidth, logicalHei
     };
 }
 
-// 문자열 언어 이름을 영어/한국어/일본어 키로 바꾼다. 나머지는영어로 대체한다.
+// 문자열 언어 이름/브라우저 코드를 지원하는 여섯 언어 키로 바꾸고 미지원 값은 영어로 대체한다.
 // ko/ko-KR/korean과 ja/ja-JP/japanese를 각각한국어/일본어로 본다. (2026-10-23 WB01)
 // 브라우저가 알려 주는 선호 언어를 읽는다: `navigator.languages` 의 첫 항목을 우선하고(없으면 `language`, 옛 `userLanguage`) 비어 있으면 undefined 이다.
 // 처음 방문처럼 저장된 선택이 없을 때 선호 언어를 정규화해 영어/한국어/일본어를 선택한다. (2026-11-24 WB04-E1300)
@@ -503,6 +511,9 @@ export function detectBrowserLanguage(navigatorLike = globalThis.navigator) {
 
 export function normalizeLanguage(value) {
     const text = String(value ?? '').toLowerCase();
+    if (text === 'german' || /^de(?:-|$)/u.test(text)) return 'german';
+    if (text === 'french' || /^fr(?:-|$)/u.test(text)) return 'french';
+    if (text === 'spanish' || /^es(?:-|$)/u.test(text)) return 'spanish';
     if (text === 'japanese' || /^ja(?:-|$)/u.test(text)) return 'japanese';
     return text === 'korean' || text.startsWith('ko') ? 'korean' : 'english';
 }
@@ -576,7 +587,7 @@ function readQueryParams() {
 
 // 게임 앱 클래스이다. 호스트 페이지는 `new Netstorm(옵션).init(루트요소)` 로 시작하고 `destroy()` 로 정리한다.
 // 옵션:
-//  - language: 'english' | 'korean' | 'japanese'. 기본은 ?lang, 없으면 브라우저 언어.
+//  - language: english/korean/japanese/german/french/spanish. 기본은 ?lang, 없으면 저장 선택/브라우저 언어.
 //  - aspect: 'auto' | '4:3' | '16:10' | '16:9'. 기본은 ?aspect, 없으면 auto.
 //  - debug: true 면 화면 구성·입력 정보를 겹쳐 그린다. 기본은 ?debug 유무.
 //  - fillWindow: true(기본)면 루트 요소를 브라우저 창 전체로 채운다. false 면 호스트가 정한 루트 크기를 따른다.
@@ -597,12 +608,14 @@ function readQueryParams() {
 export class Netstorm {
     // 앱을 만든다. DOM 은 init 에서 만든다.
     constructor(options = {}) {
+        // 호스트 기능 선언과 선택적 제공자다. 기본 웹은 기존 경로를 그대로 사용한다.
+        this.platform = createGamePlatform(options.platform);
         const params = readQueryParams();
         // 화면비 설정이다. 모르는 값이면 자동으로 대체한다.
         const requestedAspect = options.aspect ?? params.get('aspect') ?? AUTO_ASPECT;
         // 확정된 옵션 모음이다.
         this.options = {
-            language: normalizeLanguage(options.language ?? params.get('lang') ?? savedLanguage(globalThis.localStorage) ?? detectBrowserLanguage()),
+            language: normalizeLanguage(options.language ?? params.get('lang') ?? savedLanguage(getPlatformStorage(this.platform, globalThis)) ?? detectBrowserLanguage()),
             debug: options.debug ?? params.has('debug'),
             previewMap: options.previewMap ?? (params.has('map') ? params.get('map') || 'savetheisland' : null),
             fillWindow: options.fillWindow ?? true,
@@ -703,7 +716,7 @@ export class Netstorm {
         // 논리 화면에 대응하는 실제 Renderer와 월드 변경 영역 전달 장치다.
         this._clientRenderer = null; this._clientSurfaceDisplay = null; this._clientRendererFrame = null;
         // 설치 폴더에 쓰지 않는 색표 캐시는 같은 페이지의 앱 재시작 사이에 유지한다.
-        this._clientColorMapFiles = new MemoryColorMapFiles();
+        this._clientColorMapFiles = createPlatformColorMapFiles(this.platform);
         // Client 공통 Player·Core·Template과 Subscriber는 Session보다 오래 산다.
         this._clientSubscriber = null; this._clientGameplay = null; this._clientCoreData = null; this._clientPlayers = null; this._clientTemplates = null;
         // 자산 적재 뒤 구성해 Session보다 오래 유지하는 월드 물리와 Kernel이다.
@@ -720,6 +733,8 @@ export class Netstorm {
         this._lastFrameStamp = null;
         // Shift-F7 화면 저장의 파일 번호다. 저장할 때마다 먼저 증가한 값을 이름에 쓴다(원본 GifOutName 번호). (2026-11-20 WB04-E1100)
         this._screenshotCounter = 0;
+        // 호스트 종료 중복 요청을 합치고 저장/모드 정리 동안 같은 게임 프레임을 정지한다.
+        this._quitPromise = null; this._hostQuitPending = false;
         // 12차 스커미시의 현재 월드 계획(시작 섬 fort 바이트·중앙섬 기록·맵 크기)이다. 스커미시가 아닌 미션을 시작하면 비운다. 세션이 미션 Start 때 services.ai.skirmishWorld 로 읽는다. (2026-11-20 WB04-E1105)
         this._skirmishPlan = null;
         // 메인 메뉴 무활동(45초) 감시 상태다. armed 가 false 이면 다음 메인 메뉴 프레임에서 기한을 새로 잡는다. (2026-11-20 WB04-E1092)
@@ -790,6 +805,8 @@ export class Netstorm {
         this._presenter = null;
         // 메인 메뉴 화면이다. 메인 메뉴에 처음 들어갈 때 만든다.
         this._mainMenu = null;
+        // 클릭 전에는 메뉴 객체가 없으므로 원본 자산과 높이별 확대 그림을 별도로 보관한다.
+        this._startBackdrop = null;
         // 시작 팁 창을 아직 보여 주지 않은 첫 메인 메뉴인지 여부이다(원본 전역 00542530, 초기 1). 환영 창이 아닌 시작 흐름이 끝나면 꺼진다. init 에서 다시 켠다. (2026-10-30 WB03-J)
         this._firstMenuPending = true;
         // 다음 프레임에 Canvas 를 반드시 다시 그려야 하는지 여부다(크기 변경 등).
@@ -919,7 +936,7 @@ export class Netstorm {
         this._clientImePending = null;
         this._audioStatus = 'none';
         // 저장된 설정을 읽는다(저장소를 쓸 수 없으면 기본값으로 계속). 호스트가 음량을 정했으면 저장하지 않고 우선 적용한다. (2026-10-29 WB03-F)
-        const storage = getLocalStorage(doc.defaultView);
+        const storage = getPlatformStorage(this.platform, doc.defaultView);
         // 검증 적재는 앱 종료에 즉시 취소한다. 실행 Worker는 관리자가 마지막 사건 뒤 반납한다.
         const modView = doc.defaultView, modValidation = new AbortController(); this._modValidation = modValidation;
         const modStore = new ModStore({ storage, validatePackage: (input) => validateModPackageIsolated(input, { view: modView, signal: modValidation.signal }) });
@@ -1088,16 +1105,19 @@ export class Netstorm {
         if (this._clientPaletteScreen || this._clientColorSort || !this._layout || !game) throw new Error('Client 팔레트의 중복 또는 시작 수명 누락');
         const screen = new Screen(this._layout.logicalWidth, this._layout.logicalHeight, { devices: {
             paletteChanged: (palette) => this._applyClientScreenPalette(palette), present: (rect, view) => this._presentClientScreen(rect, view),
+            // 호스트 전체화면도 같은 논리 DIB를 전송하며 CSS/DPR 확대는 기존 Presenter가 맡는다.
+            presentFullScreen: (rect, view) => this._presentClientScreen(rect, view),
         } });
         const colors = new ClientColorSortInput();
         screen.init(); screen.loadPalette(game.palette, 1);
         colors.captureWithPrimary(screen.logicalPalette());
         screen.bindColorSortInput(() => colors.logical);
         screen.initDibSection();
-        if (!screen.setMode(ScreenMode.fallbackWindowed)) throw new Error('Client Screen의 창 모드 DIB 초기화 실패');
+        if (!screen.setMode(this._hostScreenMode()?.flags ?? ScreenMode.fallbackWindowed)) throw new Error('Client Screen의 창 모드 DIB 초기화 실패');
         screen.setClip(0, 0, screen.width, screen.height);
         this._clientPaletteScreen = screen; this._clientColorSort = colors;
         this._initializeClientRenderer(screen.width, screen.height);
+        this._syncHostScreenMode();
     }
 
     // 논리 화면 크기에 맞는 Renderer와 그 변경 표를 빌리는 월드 표시 장치를 함께 교체한다.
@@ -1157,6 +1177,7 @@ export class Netstorm {
         const palette = GamePalette.parse(previous.palette().slice()), mode = previous.flags;
         const screen = new Screen(width, height, { paletteLoaded: previous.paletteLoaded, devices: {
             paletteChanged: (value) => this._applyClientScreenPalette(value), present: (rect, view) => this._presentClientScreen(rect, view),
+            presentFullScreen: (rect, view) => this._presentClientScreen(rect, view),
         } });
         screen.init(); screen.initDibSection();
         screen.bindColorSortInput(() => colors.logical); screen.bindColorMaps(() => ({ bright: colors.maps[4], dark: colors.maps[6] }));
@@ -1501,7 +1522,7 @@ export class Netstorm {
         const client = { configuration: () => this._gameData, screen: () => this._clientPaletteScreen, renderer: () => this._clientRenderer,
             gameplay: () => game, localState: () => this._clientLocal, time: () => this._gameClock.time(),
             active: () => Boolean((this._root?.ownerDocument?.hasFocus?.() ?? true) && this._input.pointer.inside), poll: (code) => this._clientInputPoll.poll(code),
-            cursor: () => { throw new Error('미션 소프트웨어 커서 장치 미연결'); } };
+            cursor: () => this.platform.extensions.invoke('display.softwareCursorDevice', () => { throw new Error('미션 소프트웨어 커서 장치 미연결'); }) };
         const app = this, rebuild = { get value() { return app._displayDirty; }, set value(value) { app._displayDirty = Boolean(value); } };
         const lookup = new RawUberRootLookup(gump);
         const buttons = { redrawRoots: () => this._clientGump.redrawRoots(), serialGump: (serial) => lookup.reference(serial),
@@ -1760,7 +1781,7 @@ export class Netstorm {
         const currentWorld = () => { const world = this._campaignWorld; if (!world) throw new Error('HUD 효과의 현재 실제 World 미연결'); return world; };
         const context = new ProductionControlContext(this._surfaceStorage, this._clientGameplay, this._clientPlayers, this._clientGameplay.battleOptionsOwner(), this._clientSp, this._clientColorSort.ownerTables);
         const devices = {
-            now: () => this._gameClock.wallSeconds(), gameSeconds: () => this._gameClock.gameSeconds(), translate: (value) => this._resources.translate(value),
+            now: () => this._gameClock.wallSeconds(), gameSeconds: () => this._gameClock.gameSeconds(), translate: (value) => this._menuLabel(value),
             sound: (name) => this._clientSoundPlayer.play(this._clientSoundNames.lookup(name), 0, 0, 0, 0, 0), tell: (section) => this._openTell(section),
             about: () => { throw new Error('생산 정보 메뉴 미연결'); },
             menu: { data: this._gameData, helpWord: () => this._clientLocal.helpWord().get(),
@@ -1850,7 +1871,10 @@ export class Netstorm {
             // Player 이름은 표시 부호화 바이트이므로 한국어 이름이 깨지지 않게 디코딩한다. (2026-11-21 WB04-E1166)
             decodeName: (bytes) => displayTextCodec.decode(Uint8Array.from(bytes)),
             refreshPriest: (owner) => session().refreshPriestParticipation(owner),
-            enabled: (code) => WIRED_MENU_COMMANDS.has(code >>> 0), configEnabled: () => true, storeText: (value) => this._clientChatWindows.store(value),
+            canQuit: () => this._canQuit(),
+            resolutions: () => this._displayResolutions(),
+            screenMode: () => this._hostScreenMode(),
+            enabled: (code) => WIRED_MENU_COMMANDS.has(code >>> 0) || (this._canQuit() && [0x02000001, 0x02000094].includes(code >>> 0)), configEnabled: () => true, storeText: (value) => this._clientChatWindows.store(value),
             about: () => this._resources.translate('About'), technicalHelp: () => 0, width: () => this._layout.logicalWidth,
         };
     }
@@ -1882,7 +1906,7 @@ export class Netstorm {
         }
     }
 
-    // 오른쪽 위 경고·상태 안내가 읽는 벽 시각·억제·화면 크기와 메시지 이름·모드 조회 장치다(cpppj `UberGump` 의 `pauseContext`·`EnableWarnings`). 값은 호출 시점에 다시 읽는다. 메타맵 참가자 이름은 웹 제외 범위라 연결하지 않는다. (2026-11-20 WB04-E1089)
+    // 경고·상태 안내의 현재 벽 시각·억제·화면 크기·이름을 조회한다. 기본 웹의 메타 참가자 조회는 오류이며 등록된 호스트 제공자에게만 같은 자리에서 위임한다(cpppj UberGump pauseContext/EnableWarnings, E1089·E1510).
     _campaignWarningDevices(production) {
         const empty = new Uint8Array(1), game = () => this._clientGameplay;
         const meta = () => { throw new Error('웹 제외 메타맵 참가자 이름 미연결'); };
@@ -1891,7 +1915,8 @@ export class Netstorm {
             context: { challenge: () => this._surfaceStorage.ownerMode.challenge ? 1 : 0, battle: () => this._surfaceStorage.ownerMode.battle ? 1 : 0,
                 playerName: (owner) => { if (owner > 0 && owner < 9) this._clientPlayers.records().subarray(owner * 180 + 12, owner * 180 + 44); },
                 playerText: (owner) => owner <= 0 || owner >= 9 ? empty : this._clientPlayers.records().subarray(owner * 180 + 12, owner * 180 + 44),
-                challengePlayerName: meta, challengePlayerText: meta,
+                challengePlayerName: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerName', meta, owner),
+                challengePlayerText: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerText', meta, owner),
                 gameTimeSeconds: () => readGameTimeSeconds(game().battleClockStamp(), () => game().battleClockOrigin().value, () => Math.trunc(performance.now())) } };
     }
 
@@ -2124,6 +2149,9 @@ export class Netstorm {
     // 메뉴막대 항목이 입력 큐에 올린 명령을 실행한다. 연결되지 않은 명령은 큐를 막지 않도록 소비하고 콘솔에 기록한다(메뉴에서는 비활성이다).
     _dispatchCampaignMenuCommand(event) {
         const code = (event.code & 0x03ffffff) >>> 0;
+        if (this._dispatchHostScreenMode(event)) return false;
+        // 원문 종료 요청/확정은 같은 메뉴 동작 처리기를 거친다. 웹에는 실제 종료 제공자가 없어 기존 경고 경로로 간다.
+        if (this._canQuit() && [0x02000001, 0x02000094].includes(code)) return this._dispatchQuitCommand(event);
         // Player 메뉴의 동맹 요청·해제와 안내 창의 확인·무승부 선언은 입력 처리기가 packet 을 서버(9)로 보낸다. (2026-11-20 WB04-E1126)
         if (ALLIANCE_INPUT_COMMANDS.has(code)) { this._dispatchCampaignAlliance(event); return false; }
         if (!WIRED_MENU_COMMANDS.has(code)) { console.warn(`Netstorm: 게임 메뉴 명령 0x${code.toString(16)} 은(는) 아직 연결되지 않아 실행하지 않았습니다.`); return false; }
@@ -2495,6 +2523,10 @@ export class Netstorm {
     // init 도중 실패한 반쪽 상태도 이 함수가 정리하므로 상태 이름이 아니라 루트 요소의 유무로 판단한다.
     destroy() {
         if (!this._root) return;
+        // 호스트의 최종 커서 표시 층도 같은 루트가 사라지기 전에 반납한다. 웹 기본값은 아무 작업도 하지 않는다.
+        this.platform.extensions.invoke('presentation.disposeCursor', () => {});
+        // 새 앱 세대로 넘어가면 이전 비동기 종료의 완료/실패가 새 인스턴스를 종료하지 못하게 한다.
+        this._quitPromise = null; this._hostQuitPending = false;
         this._settingsPanel?.close(); // 입력 중인 JSON과 DOM 사건이 이전 앱 수명을 붙잡지 않게 한다.
         this._closeModPanel(false);
         // 저장 검증과 늦은 쓰기를 먼저 취소한다. 비동기 종료는 World/Session 사본만 보유한다.
@@ -2513,6 +2545,7 @@ export class Netstorm {
         this._mainMenu?.cancel();
         this._closeMissionLoading();
         this._mainMenu = null;
+        this._startBackdrop = null;
         this._terrainPreview = null;
         this._settings = null;
         this._progress = null;
@@ -2610,7 +2643,7 @@ export class Netstorm {
                 await loader.loadManifest();
                 if (generation !== this._loadGeneration) return;
                 // 선택 언어의 추가 묶음을 메뉴 뒤에 받으므로 진행률의 전체 크기에 미리 더해 둔다. (2026-10-31 WB03-N)
-                const languageBundle = this.options.language === 'japanese' ? JAPANESE_BUNDLE : this.options.language === 'korean' ? KOREAN_BUNDLE : null;
+                const languageBundle = EUROPEAN_LANGUAGES.includes(this.options.language) ? this.options.language : this.options.language === 'japanese' ? JAPANESE_BUNDLE : this.options.language === 'korean' ? KOREAN_BUNDLE : null;
                 const languageTotal = languageBundle ? this._bundleBytes(loader, languageBundle) : 0;
                 let menuTotal = 0;
                 const files = await loader.loadBundle(MENU_BUNDLE, (loaded, total) => {
@@ -2618,7 +2651,7 @@ export class Netstorm {
                     if (generation === this._loadGeneration) this._loadProgress = { loaded, total: total + languageTotal };
                 });
                 if (generation !== this._loadGeneration) return;
-                const languageSupport = this.options.language === 'japanese' ? await this._loadJapanese(loader, menuTotal, languageTotal, generation) : this.options.language === 'korean' ? await this._loadKorean(loader, menuTotal, languageTotal, generation) : null;
+                const languageSupport = EUROPEAN_LANGUAGES.includes(this.options.language) ? await this._loadEuropean(loader, menuTotal, languageTotal, generation) : this.options.language === 'japanese' ? await this._loadJapanese(loader, menuTotal, languageTotal, generation) : this.options.language === 'korean' ? await this._loadKorean(loader, menuTotal, languageTotal, generation) : null;
                 if (generation !== this._loadGeneration) return;
                 this._resources = buildMenuResources(files, languageSupport);
                 // 설정 층에는 웹 사용자 설정(언어·음량)과 저장된 캠페인 진행 값을 원본 options.cfg 자리에 넣는다. 해상도·전체화면 값은 넣지 않는다.
@@ -2626,7 +2659,7 @@ export class Netstorm {
                 // 선택 언어 자료를 느슨한 파일로 합친다. 일본어 준비 실패는 제품 추가 문구도 영어로 대체한다. (2026-10-31 WB03-O)
                 this._gameData = GameData.build({
                     files: languageSupport?.languageFiles?.size ? new Map([...files, ...languageSupport.languageFiles]) : files,
-                    language: this.options.language === 'japanese' && !languageSupport ? 'english' : this.options.language,
+                    language: (this.options.language === 'japanese' || EUROPEAN_LANGUAGES.includes(this.options.language)) && !languageSupport ? 'english' : this.options.language,
                     options: { ...this._settings.snapshot(), ...this._progress.snapshot() },
                     onChange: (key, value) => this._onConfigWrite(key, value),
                     skirmish: this.options.skirmish,
@@ -2677,7 +2710,8 @@ export class Netstorm {
         if (fontsReady && typeof fontsReady.then === 'function') pending.push(Promise.resolve(fontsReady).catch(() => {}));
         if (this._musicSettled && this._musicStatus === 'loading') pending.push(this._musicSettled);
         // 고정 최소 대기: 첫 적재 시작으로부터 startMinWaitMs 가 지날 때까지 남은 시간만큼 더 기다린다. 이미 지났거나 0 이면 기다리지 않는다. (2026-11-24 WB04-E1306)
-        const floor = Math.max(0, this.options.startMinWaitMs - (Date.now() - (this._loadStartedAt ?? Date.now())));
+        const now = Date.now(); // 시작 시각이 없을 때도 같은 표본을 사용해 밀리초 경계에서 가짜 양수 대기가 생기지 않게 한다.
+        const floor = Math.max(0, this.options.startMinWaitMs - (now - (this._loadStartedAt ?? now)));
         let floorTimer = null;
         if (floor > 0) pending.push(new Promise((resolve) => { floorTimer = view.setTimeout(resolve, floor); }));
         if (pending.length === 0) return;
@@ -2693,6 +2727,19 @@ export class Netstorm {
         return loader.entries(bundle).reduce((sum, entry) => sum + entry.size, 0);
     }
 
+    // 선택한 유럽어 묶음을 현재 세대에 연결한다. 누락/손상 때 저장된 선택을 보존하며 영어로 계속한다.
+    async _loadEuropean(loader, menuTotal, languageTotal, generation = this._loadGeneration) {
+        try {
+            const files = await loader.loadBundle(this.options.language, (loaded) => {
+                if (generation === this._loadGeneration) this._loadProgress = { loaded: menuTotal + loaded, total: menuTotal + languageTotal };
+            });
+            return generation === this._loadGeneration ? buildEuropeanSupport(files, this.options.language) : null;
+        } catch (error) {
+            if (generation === this._loadGeneration) reportGameError('european-assets', error, { language: this.options.language, generation });
+            return null;
+        }
+    }
+
     // 일본어 자료/실제CDN 글꼴을 현재 세대에 연결한다. 실패하면 원래 영어 자원으로 계속한다.
     async _loadJapanese(loader, menuTotal, languageTotal, generation = this._loadGeneration) {
         try {
@@ -2702,7 +2749,7 @@ export class Netstorm {
             if (generation !== this._loadGeneration) return null;
             // 공용 번역의 실제 문자를 글꼴 선적재에 사용한다. 텍스트를 외부URL에 넣지 않는다.
             const text = [...files.values()].map((bytes) => new TextDecoder('utf-8').decode(bytes)).join('');
-            const support = await buildJapaneseSupport(files, { createRasterizer: () => createJapaneseGlyphRasterizer({ document: this._root.ownerDocument, text }) });
+            const support = await buildJapaneseSupport(files, { createRasterizer: () => (this.platform.createJapaneseGlyphRasterizer ?? createJapaneseGlyphRasterizer)({ document: this._root.ownerDocument, text }) });
             // 기다리는 동안 취소한 세대의 스타일시트는 현재 앱에 남기지 않는다.
             if (generation !== this._loadGeneration) { support.unicode.rasterizer.dispose(); return null; }
             return support;
@@ -2824,6 +2871,9 @@ export class Netstorm {
                 onButtonSound: () => this._audio?.playSound(BUTTON_SOUND_NAME),
                 // 원본 비교 모드는 원본 8버튼 배치를 쓴다. (2026-11-07 WB02-H)
                 includeAllButtons: this.options.originalComparison,
+                canQuit: this._canQuit(),
+                canEdit: this._canEdit(),
+                translate: (key) => this._menuLabel(key),
                 // 메인 메뉴 배경은 팔레트 전환이 만든 Kencloud 구름 캐시이다(원본 DrawKencloud). 캐시가 없으면 메뉴가 구름 GIF 를 깐다. (2026-11-24 WB04-E1298)
                 cloudSource: () => this._clientKencloud?.cacheImage() ?? null,
             });
@@ -2860,6 +2910,7 @@ export class Netstorm {
     // (2026-10-23 WB03-M1, 2026-10-28 WB02-D: Tell 섹션 조회 확인 추가)
     // point 는 menu 명령이면 펼침 메뉴의 왼쪽 위 기준점(버튼 가운데 x, 버튼 위쪽 + 칸 정의의 popupDy)이다. (2026-10-29 WB03-F: 펼침 메뉴 연결)
     _onMenuCommand(command, label, point = null) {
+        if (this._hostQuitPending) return;
         try {
             this.options.onMenuCommand?.(command, label);
         } catch (error) {
@@ -2874,14 +2925,154 @@ export class Netstorm {
             this._openPopup(command.target, point);
             return;
         }
+        if (command.type === 'quit' && this._canQuit()) { this._queueQuitCommand(0x02000094, 0, 0); return; }
+        if (command.type === 'edit' && this._canEdit()) { this.platform.extensions.invoke('editor.openList', () => false, this); return; }
         console.info(`Netstorm: 메인 메뉴 '${label}' 실행(다음 화면은 아직 구현되지 않음)`, command);
+    }
+
+    // 종료 가능 선언과 실제 제공자가 모두 있어야 단추/명령을 활성화한다. 기본 웹에는 없다.
+    _canQuit() { return this.platform.capabilities.canQuit && this.platform.extensions.has('application.quit'); }
+
+    // 목록 기능 선언과 제공자가 함께 있어야 Edit를 표시한다. 기본 웹은 제공하지 않는다.
+    _canEdit() { return this.platform.capabilities.hasEditor && this.platform.extensions.has('editor.openList'); }
+
+    // 실제 표시 제공자의 메뉴만 공개한다. 웹에는 해상도 선택을 추가하지 않는다.
+    _displayResolutions() { return this.platform.capabilities.hasDisplayModes ? this.platform.extensions.invoke('display.resolutions', () => []) : []; }
+
+    // 호스트 장치가 없는 웹은 null이다. 현재 모드는 키/메뉴를 누르는 시점마다 다시 읽는다.
+    _hostScreenMode() { return this.platform.extensions.invoke('display.screenMode', () => null); }
+
+    // 실제 OS 모드의 현재 비트를 장기 Screen·팔레트·커서에 연결한다. 웹에는 제공자가 없어 기존 모드를 유지한다.
+    _syncHostScreenMode() {
+        const mode = this._hostScreenMode(), screen = this._clientPaletteScreen;
+        if (!mode || !this._root) return;
+        if (screen && screen.flags !== mode.flags) {
+            if (!screen.setMode(mode.flags)) throw new Error('호스트 화면 모드를 논리 Screen에 적용하지 못했습니다.');
+            this._clientRenderer?.setSoftwareCursor(null, { x: 0, y: 0 }); this._clientRenderer?.invalidateAll();
+            if (this._clientKencloud) this._clientKencloud.worldRedraw().value = 1;
+        }
+        if (this._gameData) {
+            // 기존 Tell/화면 설정 조회가 같은 실제 모드를 읽게 한다. 저장 키가 아닌 현재 장치 정보다.
+            for (const [key, bit] of [['FullScreen',1],['BackBufferDib',2],['Flipping',4],['FourPage',8],['Parallax',16],['Animating',32],['SoftwareMouse',64]]) this._gameData.set(`global.dd${key}`, Number(Boolean(mode.flags & bit)), { silent: true });
+        }
+        if (this._mainMenu) this._mainMenu.dirty = true; // 모드 변경의 팔레트/DIB 갱신 뒤 메뉴 구름 배경까지 다시 합성한다.
+        this._cursorKey = null; this._displayDirty = true; this._applyCursor();
+    }
+
+    // OS의 비동기 전환/파일 저장이 끝난 뒤 메뉴와 표시를 갱신한다. 중복 입력은 메인 장치가 거부한다.
+    async _changeHostScreenMode(request, verify = false) {
+        const current = this._hostScreenMode(); if (!current) return false;
+        const previousFlags = current.flags; // 비동기 응답 중 제공자가 현재 객체를 바꿔도 복구값은 전환 전 숫자다.
+        try {
+            await this.platform.extensions.invoke('display.changeScreenMode', () => { throw new Error('화면 모드 제공자가 없습니다.'); }, request);
+            this._syncHostScreenMode();
+            if (request.op !== 'cursor') { this._closeCampaignPopups(); this._applyLayout(); }
+            if (verify && this._hostScreenMode()?.preview) this._openTell(`DirectDrawVerify(${previousFlags})`);
+            return true;
+        } catch (error) { reportGameError('screen-mode', error, { request }); return false; }
+    }
+
+    // 원문 절대 모드·비트 반전·확인 명령을 실제 호스트에만 연결한다. 뗌 사건은 전환하지 않는다.
+    _dispatchHostScreenMode(event) {
+        const code = (event.code & 0x03ffffff) >>> 0, current = this._hostScreenMode();
+        if (!current || ![0x02000030, 0x02000002, 0x020000e4].includes(code)) return false;
+        if (!(event.code & InputCode.release)) {
+            const request = code === 0x020000e4 ? { op: 'accept' } : code === 0x02000030 && current.preview ? { op: 'cancel' } : { op: code === 0x02000002 ? 'preview' : 'apply', flags: code === 0x02000002 ? current.flags ^ (event.y >>> 0) : event.y >>> 0 };
+            void this._changeHostScreenMode(request, code === 0x02000002);
+        }
+        return true;
+    }
+
+    // 호스트의 창 변경/저장 성공 뒤 현재 World/Session을 유지한 채 논리 화면과 HUD를 다시 배치한다.
+    _applyDisplaySize(width, height) {
+        try { this.platform.extensions.invoke('display.applySize', () => { throw new Error('해상도 변경 제공자가 없습니다.'); }, width, height); this._closeCampaignPopups(); this._applyLayout(); }
+        catch (error) {
+            reportGameError('display-size', error, { width, height });
+            this._view()?.alert?.(this.platform.extensions.invoke('presentation.displayFailure', () => 'Could not save the resolution.', this._gameData?.language ?? this.options.language));
+        }
+    }
+
+    // 새 호스트 메뉴의 표시 문구만 보완할 수 있다. 제공자가 없으면 기존 번역표 결과 그대로다.
+    _menuLabel(key) { return this.platform.extensions.invoke('presentation.menuLabel', (source, translated) => translated, key, this._resources.translate(key), this._gameData?.language ?? this.options.language); }
+
+    // 미션은 원래 입력 큐를 쓰고, 그 루프가 없는 메인 메뉴는 종료 명령 체인만 즉시 소비한다.
+    _queueQuitCommand(code, first, second) {
+        if (this._campaignWorld && this._clientInputQueue) this._clientInputQueue.pushCommand(code, first, second);
+        else this._dispatchQuitCommand({ code, x: first, y: second });
+    }
+
+    // cpppj GameMenuActions의 확인 창·QuitApp,99 진단·효과음·즉시 반환을 같은 현재 모드로 실행한다.
+    _dispatchQuitCommand(event) {
+        if (!this._canQuit()) return false;
+        let soundName = null; // 원문 QuitApp이 요청한 마지막 효과음이다. 파일을 준비한 뒤 종료 직전에 낸다.
+        // 웹의 월드 없는 메인 메뉴는 fort 플래그를 사용하지 않는다. 종료 조회에서만 cpppj 메인 fort 모드(즉시 종료)에 대응한다.
+        const read = (address) => address === 0x594fb8 && this._state === AppState.MAIN_MENU && !this._campaignWorld ? 1 : this._campaignMenuGlobal(address, this._campaignProduction);
+        const actions = new GameMenuActions({ read }, {
+            command: gameMenuCommandValue, tell: (target) => this._openTell(target), queue: (code, first, second) => this._queueQuitCommand(code, first, second),
+            assertion: (line) => console.error(`종료 명령 원본 진단: ${line}`), sound: (name) => { soundName = name; },
+        });
+        const result = actions.handle(event.code, event.x, event.y); // 뗌 사건은 원문처럼 효과 없이0을 반환한다.
+        if (result === 1) void this.quit(soundName);
+        return result === 1 || this._hostQuitPending;
+    }
+
+    // 호스트의 최종 종료다. 창 닫기는 바로 호출하고 메뉴는 원문 확인 후 호출한다. 대기 쓰기/종료 사건/파일 저장을 끝낸 뒤 호스트를 닫는다.
+    // 같은 종료 요청은 한 Promise로 합치며 실패하면 앱과 시계를 복구한다. 앱 세대가 바뀐 대기는 새 앱을 종료하지 않는다.
+    quit(soundName = null) {
+        if (!this._canQuit() || !this._root) return Promise.resolve(false);
+        if (this._quitPromise) return this._quitPromise;
+        const root = this._root, generation = this._loadGeneration, mods = this._mods, source = this._modTimeSource; // 종료가 빌린 원래 앱 수명이다.
+        const alive = () => this._root === root && this._loadGeneration === generation; // 설정 불러오기/재초기화와의 경쟁을 막는다.
+        let held = false; // 모드 대기와 중첩해도 시계 장벽은 자신의 진입만 반납한다.
+        this._hostQuitPending = true;
+        const pending = Promise.resolve().then(async () => {
+            source?.enter(); held = Boolean(source);
+            await mods?.whenIdle(); await mods?.store.whenIdle();
+            if (!alive()) return false;
+            if (soundName && this._audio && !this._audio.closed) {
+                try { await this._prepareMissionSound(soundName); this._audio.playSound(soundName); }
+                catch (error) { reportGameError('quit-sound', error, { soundName }); }
+            }
+            if (!alive()) return false;
+            // 설정/진행은 같은 동기 파일 저장 경계를 한 번 더 확인한다. 실패 시 모드 scope를 끝내지 않는다.
+            if (this._settings && !this._settings.save()) throw new Error('종료 전에 설정을 저장하지 못했습니다.');
+            if (this._progress && !this._progress.save()) throw new Error('종료 전에 진행 상황을 저장하지 못했습니다.');
+            mods?.end('destroy'); await mods?.whenIdle(); await mods?.store.whenIdle();
+            if (!alive()) return false;
+            await this.platform.extensions.invoke('application.quit', () => { throw new Error('종료 제공자가 해제됐습니다.'); });
+            return true;
+        }).catch((error) => {
+            if (alive()) {
+                this._hostQuitPending = false; reportGameError('application-quit', error, { state: this._state });
+                try {
+                    const message = this.platform.extensions.invoke('presentation.quitFailure', () => 'Unable to close the game. Check the error log.', this._gameData?.language ?? this.options.language); // 호스트 언어로 된 실패 안내다.
+                    this._view().alert?.(message);
+                } catch (failure) { reportGameError('quit-notice', failure); }
+            }
+            return false;
+        }).finally(() => {
+            if (held) { try { source.leave(); } catch (error) { reportGameError('quit-clock-release', error); } }
+            if (this._quitPromise === pending && !this._hostQuitPending) this._quitPromise = null;
+        });
+        this._quitPromise = pending; return pending;
+    }
+
+    // 기존 스커미시/초기화 본문을 유지하면서 호스트가 원문 종료 확인 섹션만 현지화할 수 있게 한다.
+    _presentTellBody(target, presented) {
+        // 실제 호스트의 편집 목록 본문을 기존 Tell 파서에 전달한다.
+        presented = this.platform.extensions.invoke('presentation.editor', (body) => body, presented, String(target), this._gameData?.language);
+        const skirmish = this._skirmishScreenBody(target), name = String(target).toLowerCase(); // 실제 전체 대상 이름과 스커미시 전용 본문이다.
+        if (skirmish !== null && skirmish !== undefined) return skirmish;
+        if (name === PRODUCT_RESET_ALL_TARGET.toLowerCase()) return this.platform.extensions.invoke('presentation.resetAll', (body) => body, presented, this._gameData?.language);
+        if (['quitabandon', 'quiteditmode'].includes(name)) return this.platform.extensions.invoke('presentation.quitConfirmation', (body) => body, presented, name, this._gameData?.language);
+        return this.platform.extensions.invoke('presentation.screenMode', (body) => body, presented, String(target), this._gameData?.language);
     }
 
     // 메인 메뉴의 펼침 메뉴(Help·Options)를 point(왼쪽 위 기준점)에 연다. 모르는 대상이면 열지 않는다. 기준점은 원본 스크린샷 측정값과 같은 규칙으로 정해진다(ui/main-menu.js popupAnchor). 열었으면 true. (2026-10-29 WB03-F)
     _openPopup(target, point) {
         if (!this._mainMenu || !this._resources || !this._settings) return false;
         // 원본 비교 모드는 웹이 빼는 원본 항목도 만든다. Technical Help 는 원본 가용성 판정대로 비활성이다(웹에는 기술 도움말 프로그램이 없음). (2026-11-07 WB02-H)
-        const items = buildPopupItems(target, this._settings, { translate: this._resources.translate, includeAll: this.options.originalComparison, technicalHelpAvailable: false, language: this._gameData?.language ?? this.options.language });
+        const items = buildPopupItems(target, this._settings, { translate: this._resources.translate, includeAll: this.options.originalComparison, technicalHelpAvailable: false, language: this._gameData?.language ?? this.options.language, resolutions: this._displayResolutions(), screenMode: this._hostScreenMode() });
         if (!items) {
             console.warn(`Netstorm: 알 수 없는 펼침 메뉴 '${target}' 입니다.`);
             return false;
@@ -2925,8 +3116,18 @@ export class Netstorm {
     // (2026-11-19 WB04-E863, 2026-11-23 WB04-E1251: confirm() 을 게임 안 확인 창으로 교체)
     _resetAll() {
         const view = this._view();
+        // 등록한 호스트의 전체 초기화는 파일 처리/종료를 맡는다. 웹의 저장 삭제/재로딩 경로는 기본값이다.
+        if (this.platform.extensions.has('settings.resetAll')) {
+            if (this._hostResetPending) return;
+            // 같은 확인을 여러 번 받거나 늦은 비동기 결과가 중복 종료를 요청하지 않게 한다.
+            this._hostResetPending = true;
+            return Promise.resolve().then(() => this.platform.extensions.invoke('settings.resetAll', () => { throw new Error('전체 초기화 제공자가 해제됐습니다.'); })).catch((error) => {
+                this._hostResetPending = false;
+                reportGameError('reset-storage', error, { state: this._state }); view.alert(this.texts.resetFailed);
+            });
+        }
         try {
-            resetGameStorage(getLocalStorage(view));
+            resetGameStorage(getPlatformStorage(this.platform, view));
         } catch (error) {
             reportGameError('reset-storage', error, { state: this._state });
             view.alert(this.texts.resetFailed);
@@ -2975,7 +3176,7 @@ export class Netstorm {
         if (!value) { this._settingsPanel?.close(); return; }
         if (this._campaignWorld || this._clientGuide?.current()) throw new Error('설정은 메인 메뉴에서만 불러올 수 있습니다.');
         const view = this._view(), root = this._root; // 다시 초기화할 같은 문서/게임 루트다.
-        storeSettingsTransfer(getLocalStorage(view), value);
+        storeSettingsTransfer(getPlatformStorage(this.platform, view), value);
         const language = languageOfChoice(value.settings.language) ?? normalizeLanguage(detectBrowserLanguage(view.navigator)); // 명시 언어 또는 현재 브라우저 자동 선택이다.
         const params = new URLSearchParams(view.location.search); // 이전 lang 주소가 복원된 설정보다 우선하지 않게 지운다.
         if (params.has('lang')) { params.delete('lang'); const query = params.toString(); view.history.replaceState(null, '', `${view.location.pathname}${query ? `?${query}` : ''}${view.location.hash}`); }
@@ -3037,6 +3238,22 @@ export class Netstorm {
     // `briefing` 은 원본 UberGump::TryTell 의 briefing 인자(창을 열 때 단계를 Briefing 으로 두는지)이다. 미션 프레임 관문이 연 안내 창(시작 브리핑·시간 대본 구역)만 참이고 그 밖의 Tell 은 Dialog 단계라,
     // ESC 는 Dialog 단계의 창만 닫는다(_escapeCloseTell). 창을 연 뒤 그 창 객체(`_tellDialog`)와 단계(`_tellBriefing`)를 기억한다. 사용: this._openTell('Credits'); this._openTell('Briefing', { briefing: true }). (2026-11-23 WB04-E1264)
     _openTell(name, { suppressWindow = false, briefing = false } = {}) {
+        // Electron의 전체화면은 원문 DirectDraw 진입 대신 호환 장치 미리보기와 같은 확인 섹션을 사용한다.
+        const screenTarget = String(name).trim().toLowerCase(), screenMode = this._hostScreenMode();
+        if (screenMode && ['directdrawmanager', 'patch1101.windowmode'].includes(screenTarget)) {
+            this._resetAllArmed = false;
+            void this._changeHostScreenMode(screenTarget === 'directdrawmanager' ? { op: 'preview', flags: screenMode.workingFullScreenFlags } : { op: 'apply', flags: screenMode.windowScreenFlags }, screenTarget === 'directdrawmanager');
+            return true;
+        }
+        const displayTarget = /^(setsize2?)\((\d+),(\d+)\)$/iu.exec(String(name).trim());
+        if (this.platform.capabilities.hasDisplayModes && displayTarget) {
+            this._resetAllArmed = false; // 다른 Tell은 기존 전체 초기화 확인도 무효화한다.
+            const width = Number(displayTarget[2]), height = Number(displayTarget[3]); // 임의 문자열을 파일 설정으로 전달하지 않는다.
+            if (!this.platform.extensions.invoke('display.supportsSize', () => false, width, height)) return true;
+            // 실제 제공자가 있는 호스트는 재실행 없이 적용한다. 옛 SetSize2 확정은 다시 저장/종료하지 않는다.
+            if (displayTarget[1].toLowerCase() === 'setsize') this._applyDisplaySize(width, height);
+            return true;
+        }
         // Reset All 확정(`Patch1101.ResetAllConfirmed`)은 확인 창이 열린 직후 한 번만 효력이 있다(원본 UberGump 의 resetAllSubmission_ 가드: 그 단추가 낸 토큰만 소비). 다른 Tell·링크에서 오는 같은 이름은 무시하고,
         // 그 밖의 모든 Tell(취소의 Blank 포함)은 무장을 풀어 오래된 확인 창의 확정이 나중에 되살아나지 않게 한다. (2026-11-23 WB04-E1251)
         const resetTarget = String(name).trim().toLowerCase();
@@ -3072,7 +3289,8 @@ export class Netstorm {
         const view = this._campaignDisplayActive() ? this._campaignWorld.mapView() : null;
         const tellScreen = view ? { left: view.left, top: view.top, width: view.right - view.left, height: view.bottom - view.top } : { width: this._mainMenu.width, height: this._mainMenu.height };
         const result = createTellWindow({
-            bodyFor: (target, presented) => this._skirmishScreenBody(target) ?? presented,
+            hooks: this.platform.extensions.invoke('editor.tellHooks', () => ({}), this, String(name)),
+            bodyFor: (target, presented) => this._presentTellBody(target, presented),
             gameData: this._gameData,
             resources: this._resources,
             name,
@@ -3123,6 +3341,10 @@ export class Netstorm {
     // 아직 연결하지 않은 명령은 안내만 한다. 실행했으면 true 이다. (2026-10-30 WB03-J)
     _runScriptCommand(command) {
         const name = String(command.name).toLowerCase();
+        // 호스트 편집 명령은 동일한 본문/단추 경계에서 실행한다.
+        if (this.platform.extensions.invoke('editor.command', () => false, this, command)) return true;
+        // 모드 안내 본문의 명령도 단추와 같은 실제 제공자를 사용한다.
+        if (['screenmodeabschange', 'screenmodechange', 'acceptscreenmodechange'].includes(name) && this._dispatchHostScreenMode({ code: gameMenuScriptCode(name), y: Number.parseInt(command.argument, 10) })) return true;
         if (name === 'config' && this._gameData) {
             applyScriptConfig(String(command.argument), (key, value) => this._gameData.set(key, value));
             return true;
@@ -3367,6 +3589,11 @@ export class Netstorm {
     // `briefing` 은 이 명령을 낸 창이 Briefing 단계였는지이며 `Tell` 명령이 다음 창에 그대로 넘긴다. (2026-11-23 WB04-E1264)
     _runDialogCommand(command, briefing = false) {
         const name = String(command.name).toLowerCase();
+        // 목록 이동은 닫힌 Tell을 캐시로 다시 열고 그 밖의 명령은 기존 경로로 보낸다.
+        if (this.platform.extensions.invoke('editor.command', () => false, this, command)) return;
+        if (['screenmodeabschange', 'screenmodechange', 'acceptscreenmodechange'].includes(name) && this._dispatchHostScreenMode({ code: gameMenuScriptCode(name), y: Number.parseInt(command.argument, 10) })) return;
+        // QuitAbandon/QuitEditMode의 기존 QuitApp,99와 취소를 같은 명령 계약으로 연결한다.
+        if (this._canQuit() && ['quitapp', 'requestquitapp'].includes(name)) { const value = Number.parseInt(String(command.argument ?? ''), 10) | 0; this._queueQuitCommand(gameMenuScriptCode(name), value, value); return; }
         if (name === 'tell') this._openTell(command.argument, { briefing });
         else if (name === 'config') this._runScriptCommand(command);
         else if (name === 'telltip') this._runTellTip(command);
@@ -3741,7 +3968,8 @@ export class Netstorm {
         if (!root || !canvas) return;
         const view = this._view();
         const dpr = view.devicePixelRatio || 1;
-        const next = computeLayout(root.clientWidth, root.clientHeight, dpr, this._aspect, this.options.maxCanvasPixels);
+        const logicalSize = this.platform.capabilities.hasDisplayModes ? this.platform.extensions.invoke('display.logicalSize', () => null) : null; // 실제 호스트의 고정 논리 크기다.
+        const next = computeLayout(root.clientWidth, root.clientHeight, dpr, this._aspect, this.options.maxCanvasPixels, logicalSize);
         const previous = this._layout;
         this._layout = next;
         if (!previous || previous.canvasWidth !== next.canvasWidth || previous.canvasHeight !== next.canvasHeight) {
@@ -3785,6 +4013,8 @@ export class Netstorm {
         const layout = this._layout;
         if (!this._canvas || !this._resources || !layout?.visible) return;
         const number = this._wantedCursor();
+        // 소프트웨어 커서를 제공한 호스트는 원본 RGBA 그림을 마지막 표시 층에 그린다. 웹은 기존 CSS 커서 경로다.
+        if (this.platform.extensions.invoke('presentation.cursor', () => false, { root: this._root, target: this._canvas, cursor: this._resources.cursors[number], layout, pointer: this._input.pointer, enabled: Boolean((this._hostScreenMode()?.flags ?? 0) & ScreenMode.softwareMouse) })) { this._cursorKey = null; return; }
         const scale = Math.max(1, Math.round(layout.scale));
         const sizeKey = `${scale}:${layout.devicePixelRatio}`;
         const key = `${number}:${sizeKey}`;
@@ -3837,6 +4067,9 @@ export class Netstorm {
         this._listen(canvas, 'pointerup', (event) => this._onPointerUp(event));
         this._listen(canvas, 'pointercancel', (event) => this._onPointerCancel(event));
         this._listen(canvas, 'pointerleave', (event) => this._onPointerLeave(event));
+        // 전체화면의 검정 여백도 실제 모니터 가장자리 입력에 포함한다. 웹/창 모드는 Canvas 입력만 유지한다.
+        this._listen(this._root, 'pointermove', (event) => { if (event.target !== canvas && this._hostScreenMode()?.fullScreen) this._onHostPointerMove(event); });
+        this._listen(this._root, 'pointerleave', (event) => { if (this._hostScreenMode()?.fullScreen) this._onPointerLeave(event); });
         // 시작·재시도 입력은 오디오 정책을 모든 포인터 종류에서 통과하도록 click 으로 받는다.
         this._listen(canvas, 'click', (event) => this._onClick(event));
         // 우클릭은 게임 입력이므로 브라우저 메뉴를 막는다.
@@ -3930,6 +4163,8 @@ export class Netstorm {
         );
         if (!point) return;
         const pointer = this._input.pointer;
+        // 호스트의 소프트웨어 커서는 레터박스에서도 실제 포인터 위치를 읽는다.
+        if (this.platform.extensions.has('presentation.cursor')) { pointer.clientX = event.clientX; pointer.clientY = event.clientY; }
         pointer.x = point.x;
         pointer.y = point.y;
         pointer.inside = point.inside;
@@ -3937,10 +4172,24 @@ export class Netstorm {
         pointer.type = event.pointerType || 'mouse';
     }
 
+    // 전체화면 여백에서는 화면 끝 2픽셀만 논리 화면 끝으로 투영한다. 중간 여백에서 카메라를 움직이지 않는다.
+    _onHostPointerMove(event) {
+        this._updatePointer(event);
+        if (!this._layout?.visible || !this._campaignDisplayActive()) return;
+        const bounds = this._root.getBoundingClientRect(), pointer = this._input.pointer;
+        const left = event.clientX < bounds.left + 2, right = event.clientX >= bounds.right - 1, top = event.clientY < bounds.top + 2, bottom = event.clientY >= bounds.bottom - 1; // 물리 화면의 가장자리 조건이다.
+        if (left || right || top || bottom) {
+            pointer.x = Math.max(0, Math.min(this._layout.logicalWidth - 1, left ? 0 : right ? this._layout.logicalWidth - 1 : pointer.x));
+            pointer.y = Math.max(0, Math.min(this._layout.logicalHeight - 1, top ? 0 : bottom ? this._layout.logicalHeight - 1 : pointer.y)); pointer.inside = true;
+        }
+        this._applyCursor();
+    }
+
     // 버튼을 눌렀을 때: 포커스를 받고, 화면 밖으로 끌어도 이벤트를 받도록 포인터를 붙잡는다.
     // 메인 메뉴에서는 왼쪽 버튼 누름만 돌 버튼에 전달한다(원본: 오른쪽·가운데 버튼은 반응 없음). 게임 화면 밖(레터박스) 누름은 무시한다.
     // (2026-10-23 WB01, 2026-10-23 WB03-M1: 메인 메뉴 입력 연결)
     _onPointerDown(event) {
+        if (this._hostQuitPending) return;
         this._canvas.focus({ preventScroll: true });
         try {
             this._canvas.setPointerCapture(event.pointerId);
@@ -3992,6 +4241,7 @@ export class Netstorm {
     // 포인터가 Canvas 를 벗어났을 때 안쪽 표시를 끈다. 가장자리 스크롤 등은 이 값을 기준으로 멈춘다.
     _onPointerLeave(event) {
         this._input.pointer.inside = false;
+        if (event.currentTarget === this._root && this.platform.extensions.has('presentation.cursor')) this._input.pointer.clientX = this._input.pointer.clientY = NaN;
         this._input.pointer.buttons = event.buttons ?? 0;
         // 펼침 메뉴의 행 강조는 포인터를 따라가므로 Canvas 밖으로 나가면 지운다. (2026-10-29 WB03-F)
         if (this._mainMenu?.popup?.pointerLeave()) this._mainMenu.dirty = true;
@@ -4014,6 +4264,11 @@ export class Netstorm {
 
     // 키를 눌렀을 때: 눌린 키 집합에 넣고, 게임이 쓰는 스크롤 키의 브라우저 기본 동작을 막고, Enter/Space 는 시작 입력으로 쓴다.
     _onKeyDown(event) {
+        if (this._hostQuitPending) { event.preventDefault(); return; }
+        // Alt+Enter는 채팅/모달보다 먼저 전환하며 자동 반복과 IME 조합은 무시한다. 웹 제공자는 없으므로 기존 입력을 유지한다.
+        if (event.altKey && ['Enter', 'NumpadEnter'].includes(event.code) && this._hostScreenMode()) { event.preventDefault(); if (!event.repeat && !event.isComposing && !this._clientComposing) void this._changeHostScreenMode({ op: 'toggle' }); return; }
+        // 원문 F12는 모달보다 먼저 현재 전체화면의 소프트웨어 커서 비트64만 바꾼다. 웹/창 모드는 기존 키 처리다.
+        if (event.code === 'F12' && this._hostScreenMode()?.fullScreen) { event.preventDefault(); if (!event.repeat && !event.isComposing && !this._clientComposing) void this._changeHostScreenMode({ op: 'cursor' }); return; }
         this._clientInputPoll.recordKeyDown(event.code, this._input.keys.has(event.code) || event.repeat);
         this._input.keys.add(event.code);
         // 시작 title 그림 중에는 아무 키나 누르면 남은 그림을 건너뛴다(자동 반복은 무시). (2026-11-22 WB04-E1184)
@@ -4228,7 +4483,7 @@ export class Netstorm {
         this._frameHandle = 0;
         if (!this._canvas) return;
         // 대기 동안 Native 프레임/입력/Guide/Kernel/RNG는 진행하지 않고 DOM과 실제 시간 감시는 계속한다.
-        if (this._mods?.pending) { this._startFrameLoop(); return; }
+        if (this._hostQuitPending || this._mods?.pending) { this._startFrameLoop(); return; }
         // 해상도 미디어/resize 알림이 없어도 현재 기기 배율을 맞춘다. 게임 프레임 상한과 시계 처리 전에 표시만 복구한다.
         if (this._root && Number.isFinite(this._layout?.devicePixelRatio) && this._layout.devicePixelRatio > 0) {
             const ratio = this._view()?.devicePixelRatio;
@@ -4316,9 +4571,9 @@ export class Netstorm {
         const parent = (players[at] | (players[at + 1] << 8) | (players[at + 2] << 16) | (players[at + 3] << 24)) >>> 0;
         if (!parent) return;
         if (parent > 65535 || parent >= storage.pool.capacity) throw new RangeError('번개 기술 부모의 실제 SID 범위');
-        const process = new ThunderProcess(false, {
+        const process = new ThunderProcess(this._hostScreenMode()?.fullScreen ?? false, {
             wallSeconds: () => clock.wallSeconds(),
-            fullScreen: () => false,
+            fullScreen: () => this._hostScreenMode()?.fullScreen ?? false,
             readPalette: (start, count, destination) => {
                 const pal = screen.palette();
                 // 요청한 부분 팔레트 [start, start+count) 의 BGRX 바이트를 ScreenColor 객체로 채운다.
@@ -4497,12 +4752,22 @@ export class Netstorm {
         this._drawText(ctx, texts.retry, width / 2, height / 2 + 90, 24, '#d8e4f0');
     }
 
-    // '클릭하여 시작' 화면: 제목과 깜박이는 시작 안내를 그린다. 이 화면에서는 소리를 재생하지 않는다.
+    // '클릭하여 시작' 화면: 메인 메뉴와 같은 구름·확대 타이틀 위에 시작 안내만 그린다. 소리는 클릭 뒤에 재생한다.
     _drawClickToStart(ctx, width, height, now) {
         const texts = this.texts;
-        this._drawText(ctx, texts.title, width / 2, height / 2 - 60, 72, '#d8e4f0');
+        if (this._resources && this._presenter) {
+            this._ensureSurface();
+            if (this._startBackdrop?.source !== this._resources.title || this._startBackdrop.image.height !== height) {
+                this._startBackdrop = { source: this._resources.title, image: fitImageToHeight(this._resources.title, height) }; // 자산 교체/높이 변경 때만 다시 확대한다.
+            }
+            drawMainMenuBackground(this._surface, this._resources, this._startBackdrop.image, this._clientKencloud?.cacheImage() ?? null);
+            this._presenter.present(ctx, this._surface, this._layout, true);
+            ctx.setTransform(this._layout.drawScaleX, 0, 0, this._layout.drawScaleY, 0, 0);
+        }
         const blink = 0.55 + 0.45 * Math.sin(now / 350);
+        ctx.shadowColor = '#000'; ctx.shadowBlur = 4; // 밝은 배경 위에서도 시작 안내를 읽을 수 있도록 윤곽을 보완한다.
         this._drawText(ctx, texts.clickToStart, width / 2, height / 2 + 50, 30, '#9fd0ff', 'center', blink);
+        ctx.shadowBlur = 0;
     }
 
     // 개발용 정보 겹침: 상태·화면 구성·입력·오디오·음악·프레임 수를 왼쪽 위에 그린다. ?debug 로 켠다.
