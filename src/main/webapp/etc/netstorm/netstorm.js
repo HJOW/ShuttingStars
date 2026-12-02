@@ -36,6 +36,7 @@ import { AudioSystem, createAudioContext, volumeStepToCentibels } from './audio/
 import { SoundList } from './audio/sound-list.js';
 import { MissionAudioAssets } from './audio/mission-audio-assets.js';
 import { SceneMusicDriver } from './audio/scene-music-driver.js';
+import { bindClientMenuAudioState } from './core/client-menu-audio-state.js';
 import { ThunderProcess, THUNDER_PROCESS_TYPE } from './core/thunder-process.js';
 import { makePriestShieldNoticeHooks } from './core/sound-process.js';
 import { confirmSendMoney, dispatchSendMoneyInput, isSendMoneyCommand, sendMoneyScriptCode } from './core/send-money-input.js';
@@ -55,6 +56,7 @@ import { createSoundState, SoundPlayer } from './audio/sound-player.js';
 import { WebSoundDevice } from './audio/web-sound-device.js';
 import { IndexedSurface, fitImageToHeight } from './render/indexed-surface.js';
 import { IndexedPresenter, normalizeScaling } from './render/presenter.js';
+import { menuTitleLayer } from './render/menu-title-color.js'; // 미션 DIB로 덮는 영역의 메뉴 RGB를 정리한다.
 import { GameAgentHost } from './platform/game-agent-host.js';
 import { installWebMcp } from './platform/webmcp-tools.js';
 import { Screen, ScreenMode } from './render/screen.js';
@@ -197,7 +199,7 @@ import { TerrainPreview } from './ui/terrain-preview.js';
 import { PopupMenu } from './ui/popup-menu.js';
 import { buildPopupItems } from './ui/option-menus.js';
 import { createTellWindow } from './ui/tell-window.js';
-import { createMissionLoadingWindow, missionLoginProgressText } from './ui/mission-loading-window.js';
+import { createMissionLoadingWindow, createMenuLoadingWindow, missionLoginProgressText } from './ui/mission-loading-window.js';
 import { TELL_TIP_COMMAND, dispatchTellTip } from './ui/tell-tip.js';
 import { applyScriptConfig, parseScriptCommand } from './ui/script-command.js';
 import { dispatchHelpLink } from './ui/help-link.js';
@@ -747,6 +749,10 @@ export class Netstorm {
         this._campaignWorld = null; this._campaignWorldMissionToken = 0; this._campaignUserInput = null; this._campaignCursor = CURSOR_NORMAL; this._campaignCamera = null;
         // 현재 메뉴에 표시한 미션 진행 창의 소유 수명이다.
         this._missionLoadingWindow = null;
+        // 메뉴 작업 안내의 소유 창이다. 미션 로그인 안내와 독립적으로 열고 닫는다.
+        this._menuLoadingWindow = null;
+        // 메뉴 작업 동안 빌린 게임 시계의 일시 정지만 반납한다.
+        this._menuLoadingClock = null;
         // init 때 저장해 둔 루트 인라인 스타일이다. destroy 가 되돌린다.
         this._savedRootStyle = null;
         // 비동기 로딩 결과가 오래된 것인지 가리는 세대 번호다. destroy/재시도 때마다 올라간다.
@@ -799,6 +805,8 @@ export class Netstorm {
         this._audio = null;
         // 미션 장면 음악 구동기다. 미션 State7 에서 만들어 원소 곡을 순환하고 미션을 떠나면 비운다. (2026-11-20 WB04-E1119)
         this._sceneMusic = null;
+        // 장면 구동기 전후에도 유지하는 실제 Client 음악 상태다. Runtime 조립에서 한 번 생성한다.
+        this._clientSceneMusicState = null;
         // 8비트 색 번호 화면 버퍼(논리 크기)다.
         this._surface = null;
         // 8비트 화면 표시기다.
@@ -1021,6 +1029,7 @@ export class Netstorm {
         if (hidden) clock.pushGamePause();
         this._clientNsInfo = new ClientNsInfoGlobals(); this._clientHelpPopup = new QuickHelpPopupState();
         this._clientRandom = random; this._clientSp = sp; this._clientLocal = local; this._gameClock = clock; this._hiddenGamePause = Boolean(hidden);
+        bindClientMenuAudioState(this, local);
         this._clientKencloud = cloud; this._clientHtml = html; this._clientConnections = connections; this._clientConnectionActivity = activity;
         this._clientSubscriber = subscriber; this._clientGameplay = gameplay; this._clientCoreData = coreData; this._clientPlayers = players; this._clientTemplates = templates; this._clientFort = fort;
         this._clientSoundNames = soundNames;
@@ -1143,6 +1152,7 @@ export class Netstorm {
         if (!surface || !layout || !this._presenter || surface.width !== view.width || surface.height !== view.height ||
             layout.logicalWidth !== view.width || layout.logicalHeight !== view.height || !view.pixels || view.pitch < view.width) throw new Error('Client Screen의 현재 DIB 출력 수명 누락');
         // DIB 패딩을 제외하고 지정된 영역의 각 행만 같은 색 번호로 복사한다.
+        menuTitleLayer(surface.pixels)?.clear(rect);
         for (let row = rect.top; row < rect.bottom; row += 1) {
             const source = row * view.pitch + rect.left, target = row * surface.width + rect.left;
             surface.pixels.set(view.pixels.subarray(source, source + rect.right - rect.left), target);
@@ -1620,6 +1630,27 @@ export class Netstorm {
         if (this._mainMenu?.dialog === window) { this._mainMenu.setDialog(null); this._displayDirty = true; }
     }
 
+    // 메뉴 작업 안내를 미션/Guide 설치 없이 표시한다. 안내 수명 동안 게임 프레임/시계를 멈추고 실제 작업 진행은 호출자가 맡는다.
+    showMenuLoading(message) {
+        const menu = this._mainMenu;
+        if (!menu) throw new Error('메뉴 작업 안내의 실제 메뉴 수명 누락');
+        const next = createMenuLoadingWindow({ message, resources: this._resources, gameData: this._gameData,
+            screen: { width: menu.width, height: menu.height }, nowSeconds: this._frameSeconds, now: () => this._frameSeconds });
+        if (!this._menuLoadingWindow && this._gameClock) { this._menuLoadingClock = this._gameClock; this._menuLoadingClock.pushGamePause(); }
+        this._menuLoadingWindow?.close(); this._menuLoadingWindow = next; menu.setDialog(next); this._displayDirty = true;
+        return next;
+    }
+
+    // 자기 메뉴 작업 안내만 닫는다. 그 사이 새로 열린 목록/오류 창은 유지한다. 반복 호출도 안전하다.
+    closeMenuLoading() {
+        const window = this._menuLoadingWindow;
+        if (!window) return;
+        window.close(); this._menuLoadingWindow = null;
+        const clock = this._menuLoadingClock; this._menuLoadingClock = null;
+        if (clock) { clock.popGamePause(); this._clock?.reset(); }
+        if (this._mainMenu?.dialog === window) { this._mainMenu.setDialog(null); this._displayDirty = true; }
+    }
+
     // 같은 실제 Client의 State7 부모에서 선택된 Fort World를 설치하고 State8 내부 접속을 건다.
     _runCampaignState7(services, viewport) {
         const client = this._campaignStateClient(), request = this._clientGuide?.fortRequest();
@@ -1856,6 +1887,9 @@ export class Netstorm {
             // 원본 메뉴 준비는 SP 비트를 회전하고 RawGameMenuBar의 검산+3은 같은 실제 추적 상자에 쓴다. (WB04-E1327)
             prepare: () => this._clientSp.store().rotate(), tracking: this._clientSp.store().trackingOwner,
             global: (address) => this._campaignMenuGlobal(address, production),
+            // 실제 편집 기능을 제공한 호스트만 현재 Editor 비트와 같은 메뉴 작성기의 추가 부모를 빌린다.
+            editor: () => this.platform.capabilities.hasEditor ? this._clientGameplay.world.editor >>> 0 : 0,
+            createMenus: (hooks) => this.platform.extensions.invoke('gameMenu.parents', () => null, this, hooks),
             // 설정 층에 있는 키(소리·음량 등)는 Settings 가, 그 밖의 키(rotmode·theammode 등)는 게임 데이터가 현재 값을 가진다.
             config: (key) => {
                 // 섬 소유자 표식(useBanners)의 현재 값은 원본 5319c0 처럼 소유자 색표 저장소가 가진다. (2026-11-20 WB04-E1090)
@@ -2076,6 +2110,9 @@ export class Netstorm {
 
     // 미션 화면에서 Gump 모달 입력 창(Send X 숫자 창)이 열려 있으면 그 토큰을, 아니면 0 을 돌려준다. 열려 있는 동안 키보드·마우스 입력은 모두 이 창이 받는다. (2026-11-22 WB04-E1168)
     _campaignInputDialogOpen() {
+        // 호스트가 같은 Client에 만든 입력 모달은 World 진입 전에도 기존 문자/붙여넣기 큐를 빌린다.
+        const hostDialog = this.platform.extensions.invoke('input.dialog', () => 0, this);
+        if (hostDialog) return hostDialog;
         const ui = this._campaignProduction?.ui;
         // Send X 숫자 창과 채팅 서식 입력 창(E1179) 중 열려 있는 쪽의 토큰이다.
         return this._campaignDisplayActive() ? ((ui?.sendMoney?.()?.current() ?? 0) || (ui?.chatFormat?.()?.current() ?? 0)) : 0;
@@ -2281,11 +2318,12 @@ export class Netstorm {
         // DOM 모달 동안 기존 큐는 보류한다. 패널의 입력을 가짜 Gump 토큰으로 전달하지 않는다.
         if (this._modPanel) return;
         const world = this._campaignWorld, queue = this._clientInputQueue, tutorial = this._clientGuide?.current()?.runtime.tutorial, gump = this._clientGump, user = this._campaignUserInput;
-        if (!world || !queue || !tutorial || !gump || !user) throw new Error('미션 입력 프레임의 현재 장치 수명 누락');
+        // 현재 Guide가 있으면 기존 Tutorial 준비를 요구한다. Guide 없는 실제 World는 같은 공통 입력만 처리한다.
+        if (!world || !queue || (this._clientGuide?.current() && !tutorial) || !gump || !user) throw new Error('미션 입력 프레임의 현재 장치 수명 누락');
         // 대본 `<$ViewSpot>` 이 맡겨 둔 시작 카메라 위치를 월드가 도는 첫 프레임에 적용한다. (2026-11-22 WB04-E1190)
         this._applyPendingViewSpot();
         const mouse = this._prepareClientPointer(originalLanguageNumber(this._gameData?.language ?? this.options.language));
-        tutorial.event(mouse);
+        tutorial?.event(mouse);
         this._campaignCameraDevice().pollEdgeScroll(mouse);
         const dialog = Boolean(this._mainMenu?.dialog), cursorActive = world.session().cursorDropSettings().lockDepth === 0;
         const pointer = gump.notifyPointer(mouse, world.inputMode(), cursorActive, !dialog);
@@ -2300,6 +2338,14 @@ export class Netstorm {
             if (cameraPan) { queue.pop(false); continue; }
             // Send X 숫자 창 같은 Gump 모달이 열려 있으면 모든 사건이 그 창으로만 가고 월드·단축키로는 가지 않는다(원본의 모달 dialog 우선 전달). (2026-11-22 WB04-E1168)
             if (this._campaignInputDialogOpen()) { const modal = queue.pop(false); gump.input().route(modal.code, modal.x, modal.y); this._displayDirty = true; continue; }
+            // 호스트는 명시 명령의 실행 부모만 선택한다. 실제 사건을 먼저 꺼낸 뒤 실행해 메뉴가 같은 입력 루프에 예약한 명령을 보존한다.
+            if (next.code & InputCode.command) {
+                const hostCommand = this.platform.extensions.invoke('input.command', () => null, this, next);
+                if (hostCommand !== null) {
+                    if (typeof hostCommand !== 'function') throw new TypeError('호스트 명령의 선택된 실행 함수 누락');
+                    queue.pop(false); hostCommand(); this._displayDirty = true; continue;
+                }
+            }
             const code = (next.code & 0x03ffffff) >>> 0, release = Boolean(next.code & InputCode.release);
             // 채팅 입력줄의 키는 편집기로 보내되 ESC와 F3는 일반 분배기로 보낸다. F3는 입력줄이 보여도 채팅창을 다시 닫을 수 있어야 한다. (2026-11-28 WB04-E1486)
             if (!(next.code & InputCode.command) && code !== InputCode.leftButton && code !== InputCode.rightButton && code !== InputCode.middleButton && code !== 0x1b && code !== 0x720000 && this._campaignChatInputActive()) {
@@ -2328,11 +2374,11 @@ export class Netstorm {
             // 11.01 방향키(cpppj UberGump::Event): 대화창·도움말·메뉴·팝업이 없을 때만 세계 입력으로 먼저 보낸다(활성 조각 ←/→ 회전, 그 밖은 카메라 32픽셀). 입력 UI 가 열려 있으면 Gump 로만 보내고 세계 꼬리로는 다시 보내지 않는다.
             // 채팅 입력줄·Send X 입력 창이 열린 경우는 이 위쪽 분기에서 이미 입력줄로 갔다. (2026-11-23 WB04-E1291)
             if (arrowKey) {
-                if (tutorial.event(event)) continue;
+                if (tutorial?.event(event)) continue;
                 if (this._campaignArrowKeyBlocked()) { gump.input().route(event.code, event.x, event.y); this._displayDirty = true; continue; }
                 user.event(event); continue;
             }
-            if (tutorial.event(event) || gump.input().route(event.code, event.x, event.y)) continue;
+            if (tutorial?.event(event) || gump.input().route(event.code, event.x, event.y)) continue;
             // 원본 UberGump(UI 밖 누름): Gump 가 소비하지 않은 좌·우 버튼 누름은 열린 팝업(우클릭 객체 메뉴 등)을 먼저 닫고 같은 사건을 월드로 진행한다.
             // 이 닫기가 없으면 메뉴를 연 채 바깥을 클릭해도 메뉴가 남았다. (2026-11-21 WB04-E1135, 실제 미션 우클릭 시험에서 확인)
             if (!release && (code === InputCode.leftButton || code === InputCode.rightButton) && !this._mainMenu?.dialog) this._closeCampaignPopups();
@@ -2544,6 +2590,7 @@ export class Netstorm {
         this._resizeObserver = null;
         this._mainMenu?.cancel();
         this._closeMissionLoading();
+        this.closeMenuLoading();
         this._mainMenu = null;
         this._startBackdrop = null;
         this._terrainPreview = null;
@@ -3884,6 +3931,7 @@ export class Netstorm {
         this._endSceneMusic();
         const loader = this._missionAudioLoader();
         this._sceneMusic = new SceneMusicDriver({
+            state: this._clientSceneMusicState,
             audio, prepare: (name) => loader.loadMusic(name), release: (name) => loader.releaseMusic(name),
             wallSeconds: () => this._gameClock.wallSeconds(), random: { next: (limit) => { const random = this._clientRandom; if (!random) throw new Error('장면 음악의 공유 게임 난수 수명 누락'); return random.game.next(limit); } },
             // 날씨(천둥) 효과음은 원본 MakeSceneMusicHooks 처럼 SoundPlayer::PlayByName(이름, 0,0,0,0,0)을 거친다. 그래야 게임 메뉴 음소거(PushMute)·소리 옵션·동시 재생 한도가 같이 적용된다. (2026-11-23 WB04-E1239)
@@ -4484,6 +4532,8 @@ export class Netstorm {
         if (!this._canvas) return;
         // 대기 동안 Native 프레임/입력/Guide/Kernel/RNG는 진행하지 않고 DOM과 실제 시간 감시는 계속한다.
         if (this._hostQuitPending || this._mods?.pending) { this._startFrameLoop(); return; }
+        // 메뉴 파일 작업은 출력만 반복하며 입력/Guide/Kernel/난수와 Native 프레임 번호를 추가 진행하지 않는다.
+        if (this._menuLoadingWindow) { this._render(this._frameSeconds * 1000); this._startFrameLoop(); return; }
         // 해상도 미디어/resize 알림이 없어도 현재 기기 배율을 맞춘다. 게임 프레임 상한과 시계 처리 전에 표시만 복구한다.
         if (this._root && Number.isFinite(this._layout?.devicePixelRatio) && this._layout.devicePixelRatio > 0) {
             const ratio = this._view()?.devicePixelRatio;
@@ -4505,12 +4555,14 @@ export class Netstorm {
         this._clock.tick(now);
         this._frameSeconds = now / 1000;
         // 원본 루프 2번: 현재 미션의 로컬 State만 Poll한다. 수신 콜백 안의 재진입은 정리와 전환을 미룬다.
+        // 같은 Poll 위치에 선택된 호스트 상태 부모가 있으면 먼저 맡긴다. 기본 웹은 기존 미션 Poll을 그대로 실행한다.
+        const hostStateHandled = this.platform.extensions.invoke('state.poll', () => false, this);
         const stateWorld = this._campaignWorld, guide = this._clientGuide;
         // 아직 World가 없는 대기 요청은 음향을 준비한 뒤 기존 Poll 전 요청만 State7로 넘긴다.
-        if (this._state === AppState.MAIN_MENU && guide?.pending().pending() && !stateWorld) {
+        if (!hostStateHandled && this._state === AppState.MAIN_MENU && guide?.pending().pending() && !stateWorld) {
             this._beginCampaignAudioForRequest(guide);
             if (this._clientSoundPlayer) runCampaignRequestFrame(guide, () => {}, () => this._runCampaignState7({}, { x: this._layout.logicalWidth, y: this._layout.logicalHeight }));
-        } else if (stateWorld && !stateWorld.session().connectionCallbackActive()) stateWorld.session().pollLocalConnectionState();
+        } else if (!hostStateHandled && stateWorld && !stateWorld.session().connectionCallbackActive()) stateWorld.session().pollLocalConnectionState();
         // 원본 루프 3번: 자연 종료한 버퍼를 포함해 패킷 처리 전에 현재 재생 수를 갱신한다.
         this._clientSoundPlayer?.recount();
         // 원본 루프 4번: Poll 뒤 현재 World를 다시 조회해 같은 내부 전송을 진행한다. 완료 후 화면 설치는 별도 경계다.
@@ -4527,7 +4579,9 @@ export class Netstorm {
         // 원본 루프 8번의 Guide를 상태·패킷 처리 뒤, 입력 처리보다 먼저 실행한다.
         this._clientGuide?.run();
         this._mods?.beforeInput();
-        if (this._campaignDisplayActive()) this._runCampaignInputFrame();
+        // 같은 입력 단계에서 호스트 모달이 큐를 맡으면 월드 입력으로 중복 전달하지 않는다.
+        const hostInputHandled = this.platform.extensions.invoke('input.frame', () => false, this);
+        if (!hostInputHandled && this._campaignDisplayActive()) this._runCampaignInputFrame();
         if (this._state === AppState.MAIN_MENU) {
             // 원본 UserInput 은 매 프레임 마우스 위치를 폴링해 Gump 에 알린다. 그래서 포인터가 멈춰 있어도 그 아래에 새로 열린 펼침 메뉴 행이 바로 강조된다
             // (cpppj 오라클 help-popup/options-popup 관측). 브라우저는 포인터가 움직일 때만 사건을 주므로 마지막 포인터 위치를 매 프레임 다시 알린다. (2026-11-07 WB02-H)

@@ -41,6 +41,14 @@
       "use": "메인 메뉴 타이틀 그림(backgroundGifSpec + titleMenu)"
     },
     {
+      "path": "d/titleMenu2x.bmp",
+      "source": "assets/game-data/d/titleMenu2x.bmp",
+      "bundle": "menu",
+      "size": 3682614,
+      "sha256": "875174c6e4aa1c0f1e9101b6d833bafe8a24018773928a7de2f0d2604c8092dd",
+      "use": "메인 메뉴1278×960 RGB 타이틀(원본 GIF 별도 보존)"
+    },
+    {
       "path": "d/title0.gif",
       "source": "assets/game-data/d/title0.gif",
       "bundle": "menu",
@@ -2332,8 +2340,8 @@
       "path": "d/xlat.korean",
       "source": "webpj/translations/xlat.korean",
       "bundle": "korean",
-      "size": 35585,
-      "sha256": "7ea9d9dccd5f2762a5219ac6ae6b5233bc52fa101077104309b91832c750f414",
+      "size": 35803,
+      "sha256": "b6a090e4d3bfb2f8e265aa344ef34d46e0663ac00f196f51ebb0971c23f4fe29",
       "use": "한국어 UI 문자열 번역표(원본 xlat 형식, UTF-8): 메뉴·도움말 라벨과 미션 설치의 플레이어 이름"
     },
     {
