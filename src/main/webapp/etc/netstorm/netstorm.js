@@ -67,11 +67,12 @@ import { appendRendererCloudDirty, refreshRendererCloudBackground } from './rend
 import { CampaignRendererDrawing } from './render/campaign-renderer-drawing.js';
 import { GumpRedraw } from './render/gump-redraw.js';
 import { GumpDrawState, GumpPixelTarget, setGumpDrawClip } from './render/gump-draw.js';
-import { Settings, findSettingKey } from './platform/settings.js';
+import { Settings, findSettingKey, parseLongPressTarget } from './platform/settings.js';
 import { Progress, isProgressKey } from './platform/progress.js';
 import { reportGameError } from './platform/error-reporting.js';
 import { BrowserInputPoll } from './platform/browser-input-poll.js';
-import { queueBrowserMouseEvent } from './platform/browser-mouse-events.js';
+import { browserMouseEvent } from './platform/browser-mouse-events.js';
+import { LongPressTracker, decideLongPress } from './platform/long-press-right-click.js';
 import { queueBrowserVirtualKeyEvent, queueBrowserCharacterEvent } from './platform/browser-key-events.js';
 import { DETONATE_BOMB_COMMAND, dispatchDetonateInput } from './core/detonate-input.js';
 import { dispatchRotationKeyInput } from './core/rotation-key-input.js';
@@ -99,6 +100,7 @@ import { bindCampaignAiClientServices, bindCampaignClientInputServices, bindCamp
 import { bindCampaignUserInputServices } from './core/campaign-user-input-services.js';
 import { applyThemeTechnology, dispatchGetTechnologyInput, CHEAT_ALL_TECHNOLOGY_COMMAND } from './core/get-technology-input.js';
 import { parseViewSpot } from './core/camera-home.js';
+import { moveDialog, positionDialog } from './core/move-dialog.js';
 import { ARROW_CAMERA_STEPS, CampaignUserInput } from './core/campaign-user-input.js';
 import { makeCampaignCursorClientEffects } from './core/campaign-cursor-client-effects.js';
 import { RawContainedFinder } from './core/raw-contained-finder.js';
@@ -167,6 +169,9 @@ import { CampaignSessionAssets } from './core/raw-campaign-session-owners.js';
 import { PriestPlacementAssets } from './core/priest-placement-assets.js';
 import { RawSurfaceStorage } from './core/raw-surface-storage.js';
 import { tryInstallProductNativeClientDevices } from './core/product-native-client-devices.js'; // 제품 최초 설치(Native 24종)의 실제 앱 장치 결선이다. 선택 플래그가 꺼져 있거나 LAN 제공이 없으면 typed 경로를 유지한다. (2026-12-09 WB04-E1839)
+import { ClientConstructionBodyOwner, ClientConstructionDevices } from './core/client-construction-backing.js';
+import { RawCampaignConstructionState } from './core/raw-campaign-construction-bindings.js';
+import { buildProductConstructionDevices } from './core/product-client-construction-devices.js';
 import { Kernel } from './core/kernel.js';
 import { bindClientKernelDiagnostics, ClientTraceGlobals, logClientDisplayAssertion, traceClientObject, writeClientDiagnosticLog } from './core/client-diagnostics.js';
 import { ClientTimeSource } from './core/client-time-source.js';
@@ -730,6 +735,8 @@ export class Netstorm {
         this._clientSubscriber = null; this._clientGameplay = null; this._clientCoreData = null; this._clientPlayers = null; this._clientTemplates = null;
         // 자산 적재 뒤 구성해 Session보다 오래 유지하는 월드 물리와 Kernel이다.
         this._gameAssets = null; this._surfaceStorage = null; this._clientKernel = null; this._clientTrace = null; this._clientProductionGlobals = null; this._campaignProduction = null;
+        // Native Client의 장기 건설 owner와 현재 제품 장치는 World보다 오래 산다.
+        this._clientConstruction = null; this._clientConstructionDevices = null;
         // 커널이 소유한 번개 팔레트 프로세스(TYPE 55)의 PID 목록이다. 소멸 콜백에서 제거하며 세션 종료 전 정리한다. (2026-11-24 WB04-E1329)
         this._thunderProcesses = [];
         // 현재 Client 루트에 소유한 추가 튜토리얼 안내다. State 정리와 루트 반납 전에 자기 노드만 지운다.
@@ -743,7 +750,7 @@ export class Netstorm {
         // Shift-F7 화면 저장의 파일 번호다. 저장할 때마다 먼저 증가한 값을 이름에 쓴다(원본 GifOutName 번호). (2026-11-20 WB04-E1100)
         this._screenshotCounter = 0;
         // 호스트 종료 중복 요청을 합치고 저장/모드 정리 동안 같은 게임 프레임을 정지한다.
-        this._quitPromise = null; this._hostQuitPending = false;
+        this._quitPromise = null; this._hostQuitPending = false; this._hostResetPending = false;
         // 12차 스커미시의 현재 월드 계획(시작 섬 fort 바이트·중앙섬 기록·맵 크기)이다. 스커미시가 아닌 미션을 시작하면 비운다. 세션이 미션 Start 때 services.ai.skirmishWorld 로 읽는다. (2026-11-20 WB04-E1105)
         this._skirmishPlan = null;
         // 메인 메뉴 무활동(45초) 감시 상태다. armed 가 false 이면 다음 메인 메뉴 프레임에서 기한을 새로 잡는다. (2026-11-20 WB04-E1092)
@@ -773,7 +780,8 @@ export class Netstorm {
         // 입력 상태다. pointer 는 논리 좌표, keys 는 눌린 키의 code 집합이다.
         this._input = { pointer: { x: -1, y: -1, inside: false, buttons: 0, type: 'mouse' }, keys: new Set() };
         // 재시작 시 현재 브라우저 입력과 창 활성 상태를 다시 빌리는 폴링 소유자다.
-        this._clientInputPoll = new BrowserInputPoll(() => this._input, () => this._layout, () => this._root?.ownerDocument?.hasFocus?.() ?? true);
+        this._resetLongPressInput();
+        this._clientInputPoll = new BrowserInputPoll(() => this._input, () => this._layout, () => this._root?.ownerDocument?.hasFocus?.() ?? true, code => this._longPress.filterPoll(code));
         // 원본 40칸 입력 큐와 창 안팎 정적 기록은 같은 Client 수명이다.
         this._clientInputQueue = new InputQueue(); this._clientPointerBoundary = new GumpPointerBoundaryState();
         // 원본 입력 소비자가 설치되기 전에는 독립 메뉴와 같은 사건을 중복 예약하지 않는다.
@@ -940,7 +948,8 @@ export class Netstorm {
         this._clock = new FrameClock();
         this._input = { pointer: { x: -1, y: -1, inside: false, buttons: 0, type: 'mouse' }, keys: new Set() };
         // 재시작 시 현재 브라우저 입력과 창 활성 상태를 다시 빌리는 폴링 소유자다.
-        this._clientInputPoll = new BrowserInputPoll(() => this._input, () => this._layout, () => this._root?.ownerDocument?.hasFocus?.() ?? true);
+        this._resetLongPressInput();
+        this._clientInputPoll = new BrowserInputPoll(() => this._input, () => this._layout, () => this._root?.ownerDocument?.hasFocus?.() ?? true, code => this._longPress.filterPoll(code));
         // 원본 40칸 입력 큐와 창 안팎 정적 기록은 같은 Client 수명이다.
         this._clientInputQueue = new InputQueue(); this._clientPointerBoundary = new GumpPointerBoundaryState();
         // 원본 입력 소비자가 설치되기 전에는 독립 메뉴와 같은 사건을 중복 예약하지 않는다.
@@ -1122,6 +1131,13 @@ export class Netstorm {
         storage.enablePatchDestroyDiagnostics();
         storage.bindGraphClock(() => clock.gameSeconds()); bindClientKernelDiagnostics(kernel, storage, (line) => console.info(line));
         this._gameAssets = game; this._surfaceStorage = storage; this._clientKernel = kernel;
+        if (storage.usesNativeTransmissionDevices()) {
+            const devices = new ClientConstructionDevices(storage); devices.bind(buildProductConstructionDevices(this));
+            const construction = new ClientConstructionBodyOwner(storage, gameplay, new RawCampaignConstructionState(), devices, {}, this._clientTrace.buildReplay);
+            construction.bindBacking(this._clientSp, this._clientPlayers, gameplay.battleOptionsOwner());
+            construction.bindRandom(this._clientRandom); construction.bindRegionContext(this._clientKencloud);
+            this._clientConstructionDevices = devices; this._clientConstruction = construction;
+        }
     }
 
     // 실제 fortPal 자산을 적용해 논리 색을 캡처한 뒤 창 모드 DIB와 출력 장치를 준비한다.
@@ -1334,8 +1350,11 @@ export class Netstorm {
         const surface = this._surfaceStorage, kernel = this._clientKernel, request = this._clientGuide?.fortRequest();
         const colors = this._clientColorSort, screen = this._clientPaletteScreen;
         if (Boolean(colors) !== Boolean(screen) || (colors && !colors.mapsReady)) throw new Error('캠페인의 실제 Client 색표 수명 미설치');
+        if (surface?.usesNativeTransmissionDevices() && (!this._clientConstruction?.matchesClient(surface, gameplay, gameplay.battleOptionsOwner())
+            || !this._clientConstruction.matchesClientSources(surface, gameplay, this._clientTrace?.buildReplay ?? null))) throw new Error('캠페인의 같은 Native 건설 owner 미설치');
         return { soundNames: this._clientSoundNames, chatGlobals: this._clientChatWindows, randomGlobals: random, spGlobals: sp, localStateGlobals: local, subscriberGlobals: subscriber, gameplayGlobals: gameplay, coreDataGlobals: coreData,
             playerRecords: players, templateStorage: templates, kencloudGlobals: this._clientKencloud, htmlWindowGlobals: this._clientHtml, connectionActivityGlobals: this._clientConnectionActivity, connectionRegistry: this._clientConnections, connectionFrameNumber: () => clock.time().number, ...(surface && kernel ? { surfaceStorage: surface, processKernel: kernel } : {}),
+            ...(surface?.usesNativeTransmissionDevices() ? { constructionGlobals: this._clientConstruction, buildReplay: this._clientTrace.buildReplay, missionOptions: gameplay.battleOptionsOwner() } : {}),
             ...(colors ? { colorSortInput: colors, ownerColorTables: colors.ownerTables, screenPalette: () => this._clientPaletteScreen.palette() } : {}),
             ...(this._clientGuide ? { missionRestrictions: this._clientGuide.restrictions(), missionOptions: gameplay.battleOptionsOwner() } : {}), ...(request ? { missionFortRequest: request } : {}),
             unixSeconds: () => clock.unixSeconds(), frameTime: () => clock.time(), paused: () => clock.paused(),
@@ -1714,6 +1733,7 @@ export class Netstorm {
     _releaseCampaignWorld() {
         this._closeModPanel(false);
         this._mods?.end('leave');
+        this._campaignWorld?.session().retireRecovery(); // 전체 World 반납도 MOD 종료 사건 뒤 저장 게시 권한을 닫는다.
         this._clearCampaignTutorialObjective();
         // World 가 없어도(State7 도중 실패 등) 이미 시작한 장면 음악은 메뉴 곡으로 되돌린다. (2026-11-20 WB04-E1119)
         this._endSceneMusic();
@@ -1842,7 +1862,7 @@ export class Netstorm {
                     player: { translate: (value) => this._resources.translate(value), assertion: (value) => console.error(`Player 메뉴 진단: ${value}`),
                         // Player 이름 칸의 표시 부호화 바이트(이진 문자열)를 화면 문자열로 해독한다(한국어 이름이 제목·동맹 줄에서 깨지지 않게). (2026-11-23 WB04-E1290)
                         decodeName: (value) => displayTextCodec.decode(Uint8Array.from(value, (letter) => letter.charCodeAt(0))),
-                        parseAddress: () => { throw new Error('Player 메뉴 주소 해석 미연결'); }, reliability: () => { throw new Error('Player 메뉴 메타맵 신뢰도 미연결'); },
+                        parseAddress: (address, port) => this.platform.extensions.invoke('network.parsePlayerAddress', () => { throw new Error('Player 메뉴 주소 해석 미연결'); }, this, address, port), reliability: () => { throw new Error('Player 메뉴 메타맵 신뢰도 미연결'); },
                         ignored: (subscriber) => this._clientChatWindows.ignored.includes(subscriber),
                         // 현재 채팅 입력줄의 수신자 접두에 그 Player 이름이 들어 있으면 1 이다(원본 0042e9e0). 채팅 창이 없으면 0 이다. 단독 미션 Players 메뉴는 자기 자신 행에서만 이 값을 읽고 쓰지 않는다. (2026-11-22 WB04-E1169)
                         whispered: (subscriber) => { const chat = this._campaignProduction?.ui?.chat(); return chat?.current() ? (chat.containsRecipient(identity().nameForSubscriber(subscriber)) ? 1 : 0) : 0; } },
@@ -1973,7 +1993,7 @@ export class Netstorm {
         const meta = () => { throw new Error('웹 제외 메타맵 참가자 이름 미연결'); };
         return { now: () => this._gameClock.wallSeconds(), suppressed: () => Boolean(game().world.missionPost),
             view: () => ({ width: this._layout.logicalWidth, height: this._layout.logicalHeight, palette: this._clientPaletteScreen.colors(), inset: this._gameMenuButton?.logicalInset(this._layout.logicalWidth) ?? 0 }),
-            context: { challenge: () => this._surfaceStorage.ownerMode.challenge ? 1 : 0, battle: () => this._surfaceStorage.ownerMode.battle ? 1 : 0,
+            context: { allowBattleCompletion: invokeHostExtension(this.platform?.extensions, 'campaign.warning.battleCompletion', () => false), challenge: () => this._surfaceStorage.ownerMode.challenge ? 1 : 0, battle: () => this._surfaceStorage.ownerMode.battle ? 1 : 0,
                 playerName: (owner) => { if (owner > 0 && owner < 9) this._clientPlayers.records().subarray(owner * 180 + 12, owner * 180 + 44); },
                 playerText: (owner) => owner <= 0 || owner >= 9 ? empty : this._clientPlayers.records().subarray(owner * 180 + 12, owner * 180 + 44),
                 challengePlayerName: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerName', meta, owner),
@@ -2378,7 +2398,7 @@ export class Netstorm {
                 const hostCommand = this.platform.extensions.invoke('input.command', () => null, this, next);
                 if (hostCommand !== null) {
                     if (typeof hostCommand !== 'function') throw new TypeError('호스트 명령의 선택된 실행 함수 누락');
-                    queue.pop(false); hostCommand(); this._displayDirty = true; continue;
+                    queue.pop(false); hostCommand(); this._displayDirty = true; if (this.platform.extensions.invoke('input.suspended', () => false, this)) break; continue;
                 }
             }
             const code = (next.code & 0x03ffffff) >>> 0, release = Boolean(next.code & InputCode.release);
@@ -2605,6 +2625,7 @@ export class Netstorm {
     // 여러 번 호출해도 안전하며, 이후 init 으로 다시 시작할 수 있다. 처음 골격의 destroy(div) 형태로 불러도 인자는 무시한다.
     // init 도중 실패한 반쪽 상태도 이 함수가 정리하므로 상태 이름이 아니라 루트 요소의 유무로 판단한다.
     destroy() {
+        this._resetLongPressInput(); // 반납한 월드/UI를 이전 누름 문맥으로 보유하지 않는다.
         if (!this._root) return;
         // 실제 호스트 장치는 현재 Node/시계가 살아 있을 때 반납을 시작하고 자신의 OS 완료까지 원래 owner를 보유한다.
         const clientDisposal = this.platform.extensions.invoke('client.dispose', () => null, this);
@@ -2613,12 +2634,13 @@ export class Netstorm {
         // 호스트의 최종 커서 표시 층도 같은 루트가 사라지기 전에 반납한다. 웹 기본값은 아무 작업도 하지 않는다.
         this.platform.extensions.invoke('presentation.disposeCursor', () => {});
         // 새 앱 세대로 넘어가면 이전 비동기 종료의 완료/실패가 새 인스턴스를 종료하지 못하게 한다.
-        this._quitPromise = null; this._hostQuitPending = false;
+        this._quitPromise = null; this._hostQuitPending = false; this._hostResetPending = false;
         this._settingsPanel?.close(); // 입력 중인 JSON과 DOM 사건이 이전 앱 수명을 붙잡지 않게 한다.
         this._closeModPanel(false);
         // 저장 검증과 늦은 쓰기를 먼저 취소한다. 비동기 종료는 World/Session 사본만 보유한다.
         this._modValidation?.abort(); this._modValidation = null;
         this._mods?.dispose().catch((error) => reportGameError('mod-dispose', error)); this._mods = null;
+        this._campaignWorld?.session().retireRecovery(); // MOD 최종 종료 뒤 실제 Session의 늦은 게시를 차단한다.
         // 진행 중인 로딩 결과가 정리 뒤에 상태를 바꾸지 못하게 세대를 올린다.
         this._loadGeneration += 1;
         this._stopFrameLoop();
@@ -2643,6 +2665,7 @@ export class Netstorm {
         this._clientGump?.dispose(); this._clientGump = null;
         this._clientConnections?.shutdownDevices();
         this._clientKencloud = null; this._clientHtml = null; this._clientConnections = null; this._clientConnectionActivity = null;
+        this._clientConstructionDevices?.release(); this._clientConstructionDevices = null; this._clientConstruction = null;
         this._surfaceStorage?.dispose();
         this._clientSoundDevice?.dispose(); this._clientSoundDevice = null; this._clientSoundPlayer = null; this._clientSoundState = null; this._clientSoundPrepare = null;
         this._gameClock = null; this._modTimeSource = null; this._clientClockPreparing = false; this._clientLocal = null; this._clientNsInfo = null; this._clientHelpPopup = null; this._hiddenGamePause = false; this._clientSoundNames = null;
@@ -3004,7 +3027,7 @@ export class Netstorm {
     // (2026-10-23 WB03-M1, 2026-10-28 WB02-D: Tell 섹션 조회 확인 추가)
     // point 는 menu 명령이면 펼침 메뉴의 왼쪽 위 기준점(버튼 가운데 x, 버튼 위쪽 + 칸 정의의 popupDy)이다. (2026-10-29 WB03-F: 펼침 메뉴 연결)
     _onMenuCommand(command, label, point = null) {
-        if (this._hostQuitPending) return;
+        if (this._hostQuitPending || this._hostResetPending) return;
         try {
             this.options.onMenuCommand?.(command, label);
         } catch (error) {
@@ -3119,24 +3142,31 @@ export class Netstorm {
     quit(soundName = null) {
         if (!this._canQuit() || !this._root) return Promise.resolve(false);
         if (this._quitPromise) return this._quitPromise;
-        const root = this._root, generation = this._loadGeneration, mods = this._mods, source = this._modTimeSource; // 종료가 빌린 원래 앱 수명이다.
+        const root = this._root, generation = this._loadGeneration, mods = this._mods, source = this._modTimeSource, world = this._campaignWorld, local = this._clientLocal, connections = this._clientConnections; // 종료가 빌린 원래 앱/World 수명이다.
         const alive = () => this._root === root && this._loadGeneration === generation; // 설정 불러오기/재초기화와의 경쟁을 막는다.
+        const current = () => { if (this._mods !== mods || this._campaignWorld !== world || this._clientLocal !== local || this._clientConnections !== connections) throw new Error('종료 대기 중 MOD/World/Client 교체'); }; // 같은 앱 안의 교체도 새 전투를 반납하지 않고 종료 실패로 돌린다.
         let held = false; // 모드 대기와 중첩해도 시계 장벽은 자신의 진입만 반납한다.
         this._hostQuitPending = true;
         const pending = Promise.resolve().then(async () => {
             source?.enter(); held = Boolean(source);
             await mods?.whenIdle(); await mods?.store.whenIdle();
             if (!alive()) return false;
+            await this.platform.extensions.invoke('client.awaitCallbacks', () => undefined, this); // 실제 수신/State callback이 끝난 뒤에만 VM과 입장 정책을 종료한다.
+            if (!alive()) return false; current();
             if (soundName && this._audio && !this._audio.closed) {
                 try { await this._prepareMissionSound(soundName); this._audio.playSound(soundName); }
                 catch (error) { reportGameError('quit-sound', error, { soundName }); }
             }
             if (!alive()) return false;
+            current();
             // 설정/진행은 같은 동기 파일 저장 경계를 한 번 더 확인한다. 실패 시 모드 scope를 끝내지 않는다.
             if (this._settings && !this._settings.save()) throw new Error('종료 전에 설정을 저장하지 못했습니다.');
             if (this._progress && !this._progress.save()) throw new Error('종료 전에 진행 상황을 저장하지 못했습니다.');
-            mods?.end('destroy'); await mods?.whenIdle(); await mods?.store.whenIdle();
+            mods?.end('destroy');
+            await mods?.whenIdle(); await mods?.store.whenIdle();
             if (!alive()) return false;
+            current(); world?.session().retireRecovery();
+            this.platform.extensions.invoke('battle.retireContext', () => undefined, this, world); // 마지막 오류가 기록된 뒤에만 이전 입장/오류 callback도 닫는다.
             // 실제 호스트의 비동기 소켓/기록 정리가 끝나야 최종 OS 종료를 요청한다.
             await this.platform.extensions.invoke('client.prepareQuit', () => undefined, this);
             if (!alive()) return false;
@@ -3220,11 +3250,13 @@ export class Netstorm {
         // 등록한 호스트의 전체 초기화는 파일 처리/종료를 맡는다. 웹의 저장 삭제/재로딩 경로는 기본값이다.
         if (this.platform.extensions.has('settings.resetAll')) {
             if (this._hostResetPending) return;
+            const root = this._root, generation = this._loadGeneration; // 이전 초기화 실패가 새 앱의 대기/입력을 변경하지 못하게 한다.
             // 같은 확인을 여러 번 받거나 늦은 비동기 결과가 중복 종료를 요청하지 않게 한다.
             this._hostResetPending = true;
-            return Promise.resolve().then(() => this.platform.extensions.invoke('settings.resetAll', () => { throw new Error('전체 초기화 제공자가 해제됐습니다.'); })).catch((error) => {
-                this._hostResetPending = false;
-                reportGameError('reset-storage', error, { state: this._state }); view.alert(this.texts.resetFailed);
+            return Promise.resolve().then(() => this.platform.extensions.invoke('settings.resetAll', () => { throw new Error('전체 초기화 제공자가 해제됐습니다.'); }, this)).catch((error) => {
+                reportGameError('reset-storage', error, { state: this._state, requestGeneration: generation, currentGeneration: this._loadGeneration });
+                if (this._root !== root || this._loadGeneration !== generation) return;
+                this._hostResetPending = false; view.alert(this.texts.resetFailed);
             });
         }
         try {
@@ -3371,6 +3403,9 @@ export class Netstorm {
         if (isLegacyFrameRateTarget(name)) return true;
         const frameQuality = parseFrameQualityTarget(name); // 공통0/1 번호를 읽되 웹에서는1을 실행하지 않는다.
         if (frameQuality !== null) { this._settings?.set('frameQuality', normalizeFrameQuality(frameQuality)); this._displayDirty = true; return true; }
+        // CPP와 같은 정확한 Tell만 저장한다. 현재 누름의 기한은 입력 변환기가 고정하고 다음 누름부터 새 설정을 읽는다.
+        const longPress = parseLongPressTarget(name); // 검증된 설정 키와 선택값이다.
+        if (longPress !== null) { this._settings?.setExplicit(longPress.key, longPress.value); this._displayDirty = true; return true; }
         // 언어 선택(`Patch1101.SetLanguage(n)`)은 설정에 저장하고 페이지를 다시 불러 적용한다. 이미 그 언어이면 아무것도 하지 않는다. (2026-11-20 WB04-E1095)
         const languageChoice = parseLanguageTarget(name);
         if (languageChoice !== null) return this._chooseLanguage(languageChoice);
@@ -3459,6 +3494,22 @@ export class Netstorm {
         }
         // `<$ViewSpot,(가로x세로)>`: 미션 시작 카메라를 그 칸으로 옮긴다(RunForIt 의 [Init]). Init 은 월드가 생기기 전에 열리므로 좌표를 맡겨 두었다가 월드가 도는 첫 입력 프레임에 적용한다(원본은 명령 큐에 넣어 이어지는 입력에서 처리). (2026-11-22 WB04-E1190)
         if (name === 'viewspot') { this._pendingViewSpot = parseViewSpot(String(command.argument ?? '')); this._applyPendingViewSpot(); return true; }
+        // 열린 Tell 또는 실제 모달 Gump를 화면 가장자리로 옮긴다.
+        if (name === 'movedialog') {
+            const where = String(command.argument ?? ''), menu = this._mainMenu, dialog = menu?.dialog;
+            if (dialog) {
+                positionDialog(dialog, where, () => menu.width, () => menu.height);
+                dialog.moveTo(dialog.x, dialog.y); dialog.followsMapView = false; menu.dirty = true; this._displayDirty = true;
+            } else {
+                const root = this._clientGump, token = root?.lifetimeState().currentDialog ?? 0;
+                if (token) {
+                    const node = root.node(token); if (!node) throw new Error('MoveDialog의 현재 모달 노드 미연결');
+                    moveDialog(node, where, () => root.createState().screenWidth, () => root.createState().screenHeight, { push: () => root.tree().push(token), attach: (x, y, parent, mode) => root.attach(token, x, y, parent, mode) });
+                    this._displayDirty = true;
+                }
+            }
+            return true;
+        }
         // `<$CheatAllTechnology,원소>`: 선택한 원소(0 바람·1 비·2 천둥·3 태양)의 기술을 모두 지급한다. Fury War(bc8fury76)의 원소 선택 단추와 AI 사제 희생 안내가 쓴다. (2026-11-22 WB04-E1189)
         if (name === 'cheatalltechnology') return this._applyThemeTechnology(Number.parseInt(String(command.argument ?? '').trim(), 10) | 0);
         console.info(`Netstorm: 스크립트 명령 '${command.name}' 은(는) 아직 구현되지 않았습니다.`, command);
@@ -4058,6 +4109,9 @@ export class Netstorm {
         style.border = '0';
         style.outline = 'none';
         style.touchAction = 'none';
+        style.userSelect = 'none';
+        style.webkitUserSelect = 'none';
+        style.webkitTouchCallout = 'none'; // iOS의 길게 누르기 콜아웃이 게임 입력을 가리지 않게 한다.
         style.imageRendering = 'pixelated';
         style.visibility = 'hidden';
         canvas.tabIndex = 0;
@@ -4073,6 +4127,7 @@ export class Netstorm {
         const logicalSize = this.platform.capabilities.hasDisplayModes ? this.platform.extensions.invoke('display.logicalSize', () => null) : null; // 실제 호스트의 고정 논리 크기다.
         const next = computeLayout(root.clientWidth, root.clientHeight, dpr, this._aspect, this.options.maxCanvasPixels, logicalSize);
         const previous = this._layout;
+        if (previous && ['logicalWidth', 'logicalHeight', 'devicePixelRatio', 'cssWidth', 'cssHeight', 'left', 'top', 'visible'].some(key => previous[key] !== next[key])) this._cancelLongPress();
         this._layout = next;
         if (!previous || previous.canvasWidth !== next.canvasWidth || previous.canvasHeight !== next.canvasHeight) {
             // Canvas 내부 크기를 바꾸면 내용이 지워지고 컨텍스트 상태도 초기화된다.
@@ -4168,6 +4223,7 @@ export class Netstorm {
         this._listen(canvas, 'pointermove', (event) => this._onPointerMove(event));
         this._listen(canvas, 'pointerup', (event) => this._onPointerUp(event));
         this._listen(canvas, 'pointercancel', (event) => this._onPointerCancel(event));
+        this._listen(canvas, 'lostpointercapture', (event) => { if (event.isPrimary !== false) this._cancelLongPress(); });
         this._listen(canvas, 'pointerleave', (event) => this._onPointerLeave(event));
         // 전체화면의 검정 여백도 실제 모니터 가장자리 입력에 포함한다. 웹/창 모드는 Canvas 입력만 유지한다.
         this._listen(this._root, 'pointermove', (event) => { if (event.target !== canvas && this._hostScreenMode()?.fullScreen) this._onHostPointerMove(event); });
@@ -4276,6 +4332,7 @@ export class Netstorm {
 
     // 전체화면 여백에서는 화면 끝 2픽셀만 논리 화면 끝으로 투영한다. 중간 여백에서 카메라를 움직이지 않는다.
     _onHostPointerMove(event) {
+        if (event.isPrimary === false) return;
         this._updatePointer(event);
         if (!this._layout?.visible || !this._campaignDisplayActive()) return;
         const bounds = this._root.getBoundingClientRect(), pointer = this._input.pointer;
@@ -4287,61 +4344,168 @@ export class Netstorm {
         this._applyCursor();
     }
 
+    // 새 Client 수명은 이전 물리 누름과 문맥 참조를 이어받지 않는다.
+    _resetLongPressInput() {
+        this._longPress = new LongPressTracker(); // 현재 물리 왼쪽 누름의 순수 상태기계다.
+        this._primaryClickPointerId = null; // click의 isPrimary가 신뢰할 수 없는 브라우저에서 주 포인터를 식별한다.
+        this._longPressOrigin = null; // 최초 좌표와 수정 키를 가진 원래 사건이다.
+        this._longPressContext = null; // 최초 실제 월드/UI/표시 문맥의 값/주소 배열이다.
+        this._longPressPolledRelease = false; // 프레임이 먼저 보정한 뗌의 늦은 DOM 중복을 막는다.
+    }
+
+    // 게임/고정 RAF 시각과 독립인 단조 초다. 밀린 DOM 사건은 같은 performance 기반 발생 시각을 쓴다.
+    _longPressWallSeconds(event = null) {
+        const now = performance.now(), stamp = event?.timeStamp; // 실제 단조 밀리초와 DOM 발생 시각이다.
+        return Number.isFinite(stamp) && stamp > 0 && stamp <= now ? stamp / 1000 : now / 1000;
+    }
+
+    // 현재 키 집합에서 프레임 보정 뗌의 원래 수정 키 비트를 만든다.
+    _longPressModifiers() {
+        const keys = this._input.keys; // 같은 현재 물리 키 저장소다.
+        return (keys.has('ShiftLeft') || keys.has('ShiftRight') ? InputCode.shift : 0) | (keys.has('ControlLeft') || keys.has('ControlRight') ? InputCode.control : 0) | (keys.has('AltLeft') || keys.has('AltRight') ? InputCode.alt : 0);
+    }
+
+    // 월드 객체 SID는 고정하지 않는다. CPP처럼 실제 UI 토큰/생성serial과 모드·팝업·표시 문맥을 비교한다.
+    _longPressContextAt(facts) {
+        const root = this._clientGump, layout = this._layout, popups = []; // 같은 현재 트리와 표시 상태다.
+        if (root) {
+            const seen = new Set(); // 손상된 직계 형제 순환을 거부한다.
+            // 팝업 교체는 HUD의 일반 재정렬과 구별해 실제 팝업 토큰/serial만 기억한다.
+            for (let token = root.root().child; token; token = root.node(token).next) {
+                if (seen.has(token)) throw new Error('길게 누르기 팝업 형제 순환');
+                seen.add(token); const node = root.node(token); // 현재 실제 팝업 노드다.
+                if ((node.flags & 0x4000) && !(node.flags & 0x10000)) popups.push(token, node.serial);
+            }
+        }
+        return [this._campaignWorld, this._clientGameplay?.world?.editor, this._state, this._campaignDisplayActive(), this._mainMenu?.popup, this._mainMenu?.dialog, root?.lifetimeState().currentDialog,
+            facts.paused, this._clientGameplay?.selection?.mode, facts.uiToken, facts.uiSerial, popups.join(':'), layout?.logicalWidth, layout?.logicalHeight, layout?.devicePixelRatio, layout?.visible,
+            this._modPanel, this._settingsPanel, this._menuLoadingWindow, this._hostQuitPending, this._hostResetPending];
+    }
+
+    // 보류 중에만 현재 문맥/오른쪽 대상이 여전히 같은지 확인한다. 설정은 다음 누름부터 적용한다.
+    _validateLongPress() {
+        if (!this._longPress.pending()) return;
+        const facts = this._longPressFacts(this._longPressOrigin, { enabled: true }), context = this._longPressContextAt(facts); // 최초 위치를 다시 조회한다.
+        if (!(this._root?.ownerDocument?.hasFocus?.() ?? true) || !decideLongPress(facts).hold || context.some((value, index) => !Object.is(value, this._longPressContext[index]))) this._cancelLongPress();
+    }
+
+    // 보류한 왼쪽 누름을 원래 큐/메뉴 경계로 한 번 전달한다. 변환 뒤 뗌 소비는 상태기계가 유지한다.
+    _cancelLongPress() { this._emitLongPress(this._longPress.cancel()); }
+
+    // 상태기계의 사건열은 실제 물리 포인터/지난 누름 기록을 바꾸지 않고 같은 소비자로 전달한다.
+    _emitLongPress(events) {
+        for (const event of events) this._dispatchBrowserMouse(event); // 최초 사건 순서를 보존한다.
+        if (!this._longPress.pending()) { this._longPressOrigin = null; this._longPressContext = null; } // 취소/변환 뒤 월드/UI 참조를 보유하지 않는다.
+    }
+
+    // 원래 Native 큐·독립 메뉴·미션 호환 입력과 지형 미리보기의 버튼 순서를 한 곳에 유지한다.
+    _dispatchBrowserMouse(input) {
+        const key = input.code & 0x00ff0000, button = key === InputCode.leftButton ? 0 : key === InputCode.middleButton ? 1 : 2, released = !!(input.code & InputCode.release); // 원래 버튼과 누름/뗌이다.
+        const pointer = { x: input.x, y: input.y, inside: input.x >= 0 && input.x < this._layout?.logicalWidth && input.y >= 0 && input.y < this._layout?.logicalHeight }; // 최초 사건 좌표이며 현재 물리 포인터를 덮지 않는다.
+        if (this._clientNativeInputEnabled && this._layout?.visible) this._clientInputQueue.push(input.code, input.x, input.y);
+        if (this._state === AppState.MAIN_MENU && this._mainMenu && (!this._campaignDisplayActive() || this._mainMenu.dialog) && button === 0 && (released || pointer.inside)) {
+            if (released) this._mainMenu.pointerUp(pointer.x, pointer.y); else this._mainMenu.pointerDown(pointer.x, pointer.y);
+        }
+        if (!this._clientNativeInputEnabled && this._campaignDisplayActive() && !this._mainMenu?.dialog && this._campaignUserInput && (button === 0 || button === 2) && (released || pointer.inside)) this._clientInputQueue.push(input.code, input.x, input.y);
+        if (button === 0) { if (released) this._terrainPreview?.cancel(); else if (this._state === AppState.TERRAIN_PREVIEW && pointer.inside) this._terrainPreview?.pointerDown(pointer.x, pointer.y); }
+    }
+
+    // 멈춘 포인터와 창 밖 놓친 뗌도 실제 버튼 상태·벽시계로 확인한다.
+    _updateLongPress() {
+        if (!this._longPress.active()) return;
+        this._validateLongPress(); if (!this._longPress.active()) return;
+        const pointer = this._input.pointer; // 같은 현재 물리 상태다.
+        this._emitLongPress(this._longPress.move(pointer.x | 0, pointer.y | 0));
+        if (!(pointer.buttons & 1)) {
+            this._emitLongPress(this._longPress.leftUp(pointer.x | 0, pointer.y | 0, this._longPressModifiers()));
+            this._clientInputPoll.clearMousePressed(0); this._longPressPolledRelease = true; return;
+        }
+        if (pointer.buttons & ~1) this._cancelLongPress();
+        this._emitLongPress(this._longPress.tick(this._longPressWallSeconds()));
+    }
+
+    // 물리 누름 위치의 실제 UI/월드 오른쪽 대상을 읽는다. 입력 사건·명령·선택 변경은 실행하지 않는다.
+    _longPressFacts(event, { enabled = this._settings?.get('longPressRightClick') !== 0 } = {}) {
+        if (!enabled) return { enabled: false, physical: true }; // 꺼짐은 UI/게임 장치를 읽지 않고 원래 사건열로 통과한다.
+        const game = this._clientGameplay, root = this._clientGump; // 같은 현재 Client 전역과 UI 소유자다.
+        const facts = { enabled, physical: true, otherButtonDown: !!(this._input.pointer.buttons & ~1), pieceHeld: game?.cursor?.lockDepth === 0 && !!game.cursor.preview,
+            paused: !!this._gameClock?.paused(), captured: !!root?.lifetimeState().focus, modal: !!(this._mainMenu?.popup || this._mainMenu?.dialog || root?.lifetimeState().currentDialog || this._modPanel || this._settingsPanel || this._menuLoadingWindow),
+            surface: 'none', uiToken: 0, uiSerial: 0 }; // CPP와 같은 일반 관문·현재 UI 문맥이다.
+        if (!this._layout?.visible) return facts;
+        const point = { x: event.x | 0, y: event.y | 0 }, ui = root?.longPressAt(point); // 실제 입력과 같은 논리 좌표다.
+        if (ui?.present) return { ...facts, surface: 'ui', uiRightEffect: ui.rightEffect, uiExcluded: ui.excluded, uiToken: ui.token, uiSerial: ui.serial };
+        if (facts.modal || facts.paused) return facts;
+        const world = this._campaignWorld, bounds = this._campaignDisplayActive() && this._campaignUserInput ? world.mapView() : null; // 실제 월드 입력이 사용하는 지도 영역이다.
+        if (bounds && bounds.left <= point.x && point.x < bounds.right && bounds.top <= point.y && point.y < bounds.bottom) {
+            facts.surface = 'world'; facts.inputMode = world.inputMode();
+            if (!facts.pieceHeld && !facts.inputMode) {
+                const force = (event.code & InputCode.control) && (world.specialSelection() || world.session().editor()) ? 1 : 0; // 원래 오른쪽 입력의 Ctrl 강제 조건이다.
+                facts.pickedObject = !!world.pick(point.x, point.y, force);
+            }
+        }
+        return facts;
+    }
+
     // 버튼을 눌렀을 때: 포커스를 받고, 화면 밖으로 끌어도 이벤트를 받도록 포인터를 붙잡는다.
     // 메인 메뉴에서는 왼쪽 버튼 누름만 돌 버튼에 전달한다(원본: 오른쪽·가운데 버튼은 반응 없음). 게임 화면 밖(레터박스) 누름은 무시한다.
     // (2026-10-23 WB01, 2026-10-23 WB03-M1: 메인 메뉴 입력 연결)
     _onPointerDown(event) {
-        if (this._hostQuitPending) return;
+        if (event.isPrimary === false || this._hostQuitPending || this._hostResetPending) return;
+        this._primaryClickPointerId = event.pointerId; // 뒤따르는 click은 브라우저에 따라 isPrimary가 false다.
         this._canvas.focus({ preventScroll: true });
-        try {
-            this._canvas.setPointerCapture(event.pointerId);
-        } catch (error) {
-            // 포인터 붙잡기에 실패해도 입력 처리는 계속한다.
+        try { this._canvas.setPointerCapture(event.pointerId); } catch { /* 캡처 실패여도 원래 입력 경로를 유지한다. */ }
+        this._updatePointer(event); this._clientInputPoll.recordMouseDown(event.button); this._retryAudioOnGesture();
+        const input = browserMouseEvent(event, this._input.pointer, false); // 물리 사건의 원래 DWORD와 signed 좌표다.
+        if (event.isTrusted === false) { if (input) this._dispatchBrowserMouse(input); return; } // WebMCP 등의 DOM 합성 입력은 기존 사건을 즉시 전달한다.
+        if (event.button === 0 && input) {
+            this._longPressPolledRelease = false;
+            const facts = this._longPressFacts(input), decision = decideLongPress(facts); // 입력 실행 없는 현재 대상 판정이다.
+            this._longPressOrigin = input; this._longPressContext = decision.hold ? this._longPressContextAt(facts) : null;
+            this._emitLongPress(this._longPress.leftDown(input.x, input.y, input.code & 0x38000000, this._longPressWallSeconds(event), decision, decision.hold ? this._settings.get('longPressRightClickMs') / 1000 : 0));
+        } else {
+            this._cancelLongPress(); if (input) this._dispatchBrowserMouse(input);
         }
-        this._updatePointer(event);
-        this._clientInputPoll.recordMouseDown(event.button);
-        if (this._clientNativeInputEnabled && this._layout?.visible) queueBrowserMouseEvent(this._clientInputQueue, event, this._input.pointer, false);
-        this._retryAudioOnGesture();
-        const pointer = this._input.pointer;
-        if (this._state === AppState.MAIN_MENU && this._mainMenu && (!this._campaignDisplayActive() || this._mainMenu.dialog) && event.button === 0 && pointer.inside) {
-            this._mainMenu.pointerDown(pointer.x, pointer.y);
-        }
-        // 전체 원본 입력 소비자 연결 전에는 미션 좌클릭을 같은 큐에 예약한다.
-        if (!this._clientNativeInputEnabled && this._campaignDisplayActive() && !this._mainMenu?.dialog && this._campaignUserInput && (event.button === 0 || event.button === 2) && pointer.inside) {
-            queueBrowserMouseEvent(this._clientInputQueue, event, pointer, false);
-        }
-        if (this._state === AppState.TERRAIN_PREVIEW && event.button === 0 && pointer.inside) this._terrainPreview?.pointerDown(pointer.x, pointer.y);
     }
 
     // 포인터가 움직였을 때 좌표를 갱신하고, 메인 메뉴의 붙잡힌 버튼 모양을 갱신한다(원본 Broadcast). 포인터 아래 커서 모양은 다음 프레임의 _onFrame 이 고른다. (원본도 매 갱신마다 선택한다)
     _onPointerMove(event) {
+        if (event.isPrimary === false) return;
         this._updatePointer(event);
+        if (event.isTrusted !== false) {
+            this._validateLongPress();
+            this._emitLongPress(this._longPress.tick(this._longPressWallSeconds(event)));
+            this._emitLongPress(this._longPress.move(this._input.pointer.x | 0, this._input.pointer.y | 0));
+        }
         if (this._state === AppState.MAIN_MENU && this._mainMenu && (!this._campaignDisplayActive() || this._mainMenu.dialog)) this._mainMenu.pointerMove(this._input.pointer.x, this._input.pointer.y);
         if (this._state === AppState.TERRAIN_PREVIEW) this._terrainPreview?.pointerMove(this._input.pointer.x, this._input.pointer.y);
     }
 
     // 버튼을 뗐을 때 버튼 상태를 갱신하고, 메인 메뉴에서는 왼쪽 버튼 뗌을 돌 버튼에 전달한다(안쪽에서 떼면 실행).
     _onPointerUp(event) {
-        this._updatePointer(event);
-        this._input.pointer.buttons = event.buttons ?? 0;
-        if (this._clientNativeInputEnabled && this._layout?.visible) queueBrowserMouseEvent(this._clientInputQueue, event, this._input.pointer, true);
-        if (this._state === AppState.MAIN_MENU && this._mainMenu && (!this._campaignDisplayActive() || this._mainMenu.dialog) && event.button === 0) {
-            this._mainMenu.pointerUp(this._input.pointer.x, this._input.pointer.y);
-        }
-        if (!this._clientNativeInputEnabled && this._campaignDisplayActive() && !this._mainMenu?.dialog && this._campaignUserInput && (event.button === 0 || event.button === 2)) queueBrowserMouseEvent(this._clientInputQueue, event, this._input.pointer, true);
-        if (event.button === 0) this._terrainPreview?.cancel();
+        if (event.isPrimary === false) return;
+        this._updatePointer(event); this._input.pointer.buttons = event.buttons ?? 0;
+        const input = browserMouseEvent(event, this._input.pointer, true); // 현재 뗌 좌표와 수정 키다.
+        if (event.isTrusted === false) { if (input) this._dispatchBrowserMouse(input); return; } // 합성 뗌도 물리 누름의 소비 상태를 거치지 않는다.
+        if (event.button === 0 && input) {
+            if (this._longPressPolledRelease) { this._longPressPolledRelease = false; return; }
+            this._validateLongPress(); this._emitLongPress(this._longPress.move(input.x, input.y));
+            this._emitLongPress(this._longPress.tick(this._longPressWallSeconds(event)));
+            const converted = this._longPress.hidesLeft() && !this._longPress.pending(); // 변환 뒤 물리 뗌은 소비한다.
+            this._emitLongPress(this._longPress.leftUp(input.x, input.y, input.code & 0x38000000));
+            if (converted) this._clientInputPoll.clearMousePressed(0);
+        } else if (input) this._dispatchBrowserMouse(input);
     }
 
     // 브라우저가 포인터 입력을 취소했을 때(터치 제스처 등) 버튼 상태를 비우고 메뉴 누름을 실행 없이 취소한다. (2026-10-23 WB03-M1)
     _onPointerCancel(event) {
-        this._updatePointer(event);
-        this._input.pointer.buttons = event.buttons ?? 0;
-        this._mainMenu?.cancel();
-        this._terrainPreview?.cancel();
+        if (event.isPrimary === false) return;
+        this._updatePointer(event); this._input.pointer.buttons = event.buttons ?? 0;
+        this._cancelLongPress(); this._mainMenu?.cancel(); this._terrainPreview?.cancel();
     }
 
     // 포인터가 Canvas 를 벗어났을 때 안쪽 표시를 끈다. 가장자리 스크롤 등은 이 값을 기준으로 멈춘다.
     _onPointerLeave(event) {
+        if (event.isPrimary === false) return;
         this._input.pointer.inside = false;
         if (event.currentTarget === this._root && this.platform.extensions.has('presentation.cursor')) this._input.pointer.clientX = this._input.pointer.clientY = NaN;
         this._input.pointer.buttons = event.buttons ?? 0;
@@ -4351,6 +4515,7 @@ export class Netstorm {
 
     // 왼쪽 클릭을 시작·재시도 입력으로 처리한다.
     _onClick(event) {
+        if (event.isPrimary === false && event.pointerId >= 0 && event.pointerId !== this._primaryClickPointerId) return;
         if (event.button === 0) this._activate();
     }
 
@@ -4366,7 +4531,8 @@ export class Netstorm {
 
     // 키를 눌렀을 때: 눌린 키 집합에 넣고, 게임이 쓰는 스크롤 키의 브라우저 기본 동작을 막고, Enter/Space 는 시작 입력으로 쓴다.
     _onKeyDown(event) {
-        if (this._hostQuitPending) { event.preventDefault(); return; }
+        this._cancelLongPress();
+        if (this._hostQuitPending || this._hostResetPending) { event.preventDefault(); return; }
         // Alt+Enter는 채팅/모달보다 먼저 전환하며 자동 반복과 IME 조합은 무시한다. 웹 제공자는 없으므로 기존 입력을 유지한다.
         if (event.altKey && ['Enter', 'NumpadEnter'].includes(event.code) && this._hostScreenMode()) { event.preventDefault(); if (!event.repeat && !event.isComposing && !this._clientComposing) void this._changeHostScreenMode({ op: 'toggle' }); return; }
         // 원문 F12는 모달보다 먼저 현재 전체화면의 소프트웨어 커서 비트64만 바꾼다. 웹/창 모드는 기존 키 처리다.
@@ -4453,6 +4619,7 @@ export class Netstorm {
     // 입력줄의 길이·금지 문자 규칙은 문자 입력 경로가 그대로 적용한다. (2026-11-22 WB04-E1175)
     _onPaste(event) {
         if (this._clientNativeInputEnabled || !(this._campaignInputDialogOpen() || this._campaignChatInputActive())) return;
+        this._cancelLongPress();
         const text = String(event.clipboardData?.getData('text/plain') ?? '').replace(/[\r\n\t]+/gu, ' ').slice(0, 128);
         event.preventDefault(); if (!text) return;
         this._chatClipboard = text;
@@ -4462,6 +4629,7 @@ export class Netstorm {
 
     // 키를 뗐을 때 눌린 키 집합에서 뺀다.
     _onKeyUp(event) {
+        this._cancelLongPress();
         this._input.keys.delete(event.code);
         if (event.target === this._clientImeElement && this._clientImePending?.text === event.key) this._clientImePending = null;
         if (!this._clientNativeInputEnabled && this._campaignInputDialogOpen()) { this._queueCampaignDialogKey(event, true); return; }
@@ -4471,7 +4639,7 @@ export class Netstorm {
     }
 
     // 원본 입력을 사용하는 동안 조합 키를 일반 문자·가상 키 경로에서 제외한다.
-    _onCompositionStart() { if (this._clientNativeInputEnabled) { this._clientComposing = true; this._clientImePending = null; } }
+    _onCompositionStart() { this._cancelLongPress(); if (this._clientNativeInputEnabled) { this._clientComposing = true; this._clientImePending = null; } }
 
     // 같은 입력의 후속 beforeinput만 한 이벤트 턴 동안 중복 검사한다.
     _markClientImePending(text) {
@@ -4482,6 +4650,7 @@ export class Netstorm {
 
     // 확정 본문을 같은 원본 큐에 원자적으로 넣고 미지원·공간 부족은 진단한다.
     _queueClientCommittedText(text) {
+        this._cancelLongPress();
         try {
             const pointer = this._input.pointer;
             if (!queueCommittedText(this._clientInputQueue, text, pointer.x | 0, pointer.y | 0)) throw new Error('확정 문자 입력 큐 공간 부족');
@@ -4507,6 +4676,7 @@ export class Netstorm {
 
     // 포커스를 잃거나 탭이 숨겨질 때 눌린 키·버튼이 남지 않도록 입력 상태를 비우고, 메뉴 누름을 실행 없이 취소한다.
     _clearInput() {
+        this._cancelLongPress();
         this._clientComposing = false; this._clientImePending = null;
         this._input.keys.clear();
         this._input.pointer.buttons = 0;
@@ -4590,12 +4760,12 @@ export class Netstorm {
             if (this._stateFrame === frame) this._stateFrame = null;
             frame.resolve(false); return;
         }
-        if (!frame.ready || this._root?.ownerDocument.hidden || this._hostQuitPending || this._mods?.pending) return;
+        if (!frame.ready || this._root?.ownerDocument.hidden || this._hostQuitPending || this._hostResetPending || this._mods?.pending) return;
         this._stateFrame = null;
         try {
             if (frame.failed) throw frame.error;
             if (typeof frame.handled !== 'boolean') throw new TypeError('비동기 호스트 프레임 경계의 실제 불리언 완료 필요');
-            const continuation = frame.stage === 'network' ? this._onFrameAfterNetworkPump(frame.now, frame.handled) : this._onFrameAfterStatePoll(frame.now, frame.handled);
+            const continuation = frame.stage === 'connection' ? this._onFrameAfterConnectionHealth(frame.now) : frame.stage === 'network' ? this._onFrameAfterNetworkPump(frame.now, frame.handled) : frame.stage === 'localState' ? this._onFrameAfterLocalStatePoll(frame.now) : this._onFrameAfterStatePoll(frame.now, frame.handled);
             frame.resolve(continuation?.then ? continuation : true);
         } catch (error) { this._reportFrameError(error, frame.now); frame.resolve(false); }
     }
@@ -4625,7 +4795,7 @@ export class Netstorm {
         this._frameHandle = 0;
         if (!this._canvas) return;
         // 대기 동안 Native 프레임/입력/Guide/Kernel/RNG는 진행하지 않고 DOM과 실제 시간 감시는 계속한다.
-        if (this._hostQuitPending || this._mods?.pending) { this._startFrameLoop(); return; }
+        if (this._hostQuitPending || this._hostResetPending || this._mods?.pending) { this._startFrameLoop(); return; }
         // 이미 캡처한 프레임의 Poll은 다시 호출하지 않는다. 완료 꼬리는 새 시계 캡처 없이 이어간다.
         if (this._stateFrame) {
             const frame = this._stateFrame;
@@ -4679,7 +4849,17 @@ export class Netstorm {
         if (!hostStateHandled && this._state === AppState.MAIN_MENU && guide?.pending().pending() && !stateWorld) {
             this._beginCampaignAudioForRequest(guide);
             if (this._clientSoundPlayer) runCampaignRequestFrame(guide, () => {}, () => this._runCampaignState7({}, { x: this._layout.logicalWidth, y: this._layout.logicalHeight }));
-        } else if (!hostStateHandled && stateWorld && !stateWorld.session().connectionCallbackActive()) stateWorld.session().pollLocalConnectionState();
+        } else if (!hostStateHandled && stateWorld && !stateWorld.session().connectionCallbackActive()) {
+            // 호스트가 실제 비동기 장치를 소유하면 같은 Poll 위치에서 완료를 기다린다. 웹은 기존 동기 경로를 유지한다.
+            const owner = { root: this._root, generation: this._loadGeneration, clock: this._gameClock, local: this._clientLocal, canvas: this._canvas };
+            const pending = this.platform.extensions.invoke('state.pollLocalConnection', () => stateWorld.session().pollLocalConnectionState(), this, stateWorld);
+            if (pending?.then) return this._waitForStateFrame(pending, now, owner, 'localState');
+        }
+        return this._onFrameAfterLocalStatePoll(now);
+    }
+
+    // 로컬 Poll의 비동기 완료 뒤에도 앞선 상태 처리와 시계 캡처를 반복하지 않는다.
+    _onFrameAfterLocalStatePoll(now) {
         // 원본 루프 3번: 자연 종료한 버퍼를 포함해 패킷 처리 전에 현재 재생 수를 갱신한다.
         this._clientSoundPlayer?.recount();
         // 원본 루프 4번: Poll 뒤 현재 World를 다시 조회해 같은 내부 전송을 진행한다. 완료 후 화면 설치는 별도 경계다.
@@ -4708,6 +4888,7 @@ export class Netstorm {
         // 원본 루프 8번의 Guide를 상태·패킷 처리 뒤, 입력 처리보다 먼저 실행한다.
         this._clientGuide?.run();
         this._mods?.beforeInput();
+        this._updateLongPress(); // 같은 프레임의 상태/패킷/Guide 갱신 뒤·실제 입력 폴링 전에 벽시계 기한과 문맥을 확인한다.
         // 같은 입력 단계에서 호스트 모달이 큐를 맡으면 월드 입력으로 중복 전달하지 않는다.
         const hostInputHandled = this.platform.extensions.invoke('input.frame', () => false, this);
         if (!hostInputHandled && this._campaignDisplayActive()) this._runCampaignInputFrame();
@@ -4721,6 +4902,15 @@ export class Netstorm {
             // 스크롤·창 열림/닫힘·키 입력으로 포인터 아래 내용이 바뀌었을 수 있으므로 커서를 다시 고른다(원본은 매 포인터 갱신마다 선택). (2026-10-31 WB03-L)
             this._applyCursor();
         }
+        // 원본439ad8의 연결 감시/로그인 타이머는 입력 뒤·Ambient/Wind 앞이다. 기본 플랫폼은 기존 프레임을 유지한다.
+        const owner = { root: this._root, generation: this._loadGeneration, clock: this._gameClock, local: this._clientLocal, canvas: this._canvas }; // 호스트의 동기 접두도 원래 앱 세대를 바꿀 수 있으므로 호출 전에 보관한다.
+        const pending = this.platform.extensions.invoke('battle.pollConnectionHealth', () => false, this); // 실제 서버 인수 완료 전 Kernel/RNG/다음 입력을 진행하지 않는다.
+        if (pending?.then) return this._waitForStateFrame(pending.then(() => false), now, owner, 'connection');
+        return this._onFrameAfterConnectionHealth(now);
+    }
+
+    // 입력 뒤 연결 감시의 실제 OS 작업이 끝난 같은 프레임만 주변음·Kernel로 계속한다.
+    _onFrameAfterConnectionHealth(now) {
         this._runAmbientFrame();
         // 원본 주 루프는 주변음·바람 뒤에 RunClientBridgeDecay(00422bc0)와 SceneFrame(469f60: 미션 장면 음악의 곡 기한을 확인해 다음 원소 곡으로 넘김)을 이 순서로 하고, 그 뒤에 미니맵 갱신·Gump 정리·Kernel 이 온다.
         // 장면 음악이 곡을 고를 때 쓰는 Game 난수는 주변음·바람과 같은 줄이라 이 순서가 난수열을 정한다. 이전에는 장면 음악을 입력보다 앞에서 했고 다리 붕괴는 Kernel 준비 안에 있었다. (2026-11-23 WB04-E1266, 장면 음악 연결 2026-11-20 WB04-E1119)
