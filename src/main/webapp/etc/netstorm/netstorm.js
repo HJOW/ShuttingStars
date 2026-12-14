@@ -1,3 +1,4 @@
+import { readClientCrtClock } from './core/client-crt-clock.js'; // 별도 CRT 시각 장치와 기존 호출자별 기본값을 연결한다.
 // NetStorm 웹 클론(webpj)의 앱 수명·장면 전환 모듈이다.
 // 브라우저 안에 게임 Canvas 를 만들고, 컨테이너 크기·화면비(4:3, 16:10, 16:9)·기기 픽셀 비율에 맞춰
 // Canvas 의 크기와 위치를 계산·적용하며, 포인터·키보드 입력을 게임 논리 좌표로 바꾸고,
@@ -107,6 +108,7 @@ import { RawContainedFinder } from './core/raw-contained-finder.js';
 import { PRODUCTION_BRIDGE_COMMAND, PRODUCTION_REPEAT_COMMAND } from './core/production-shortcuts.js';
 import { ProductionControlContext } from './core/production-control-context.js';
 import { cleanupNetstormStateWorld } from './core/netstorm-state-world.js';
+import { pollNetstormMenuConnectionHealth, pollNetstormNonBattleCompletion, runNetstormMenuBridgeDecay, runNetstormMenuKernelFrame } from './core/netstorm-menu-frame.js';
 import { CLIENT_PARTICLE_PALETTE_INPUT } from './core/client-particle-palette-input.js';
 import { ProductionMaintenanceGlobals, ProductionMaintenancePanel } from './core/raw-production-maintenance.js';
 import { GameMenuActions } from './core/game-menu-actions.js';
@@ -939,7 +941,7 @@ export class Netstorm {
         if (!ctx) throw new Error('Netstorm.init: Canvas 2D 컨텍스트를 만들 수 없습니다.');
 
         // 원본처럼 공통 SP를 설정·화면 해석보다 먼저 초기화하고 실패 시 루트는 건드리지 않는다.
-        this._initializeClientRuntime(doc.hidden);
+        this._initializeClientRuntime(doc.hidden, true);
         this._clientClockPreparing = true;
         this._root = root;
         this._canvas = canvas;
@@ -1023,16 +1025,16 @@ export class Netstorm {
         } catch (error) { reportGameError('webmcp-initialize', error, { state: this._state }); }
     }
 
-    // 원본 공통 시작의 SP 초기화와 게임 시계 생성을 같은 Client 소유자로 연결한다.
-    _initializeClientRuntime(hidden) {
+    // 원본 공통 시작의 SP와 게임 시계를 연결한다. deferClockOrigin은 화면 준비 뒤 원점을 잡고 선택 할당은 실제 입력 재생에만 사용한다.
+    _initializeClientRuntime(hidden, deferClockOrigin = false, spAllocation = null) {
         this._clientTrace = new ClientTraceGlobals();
         this._clientProductionGlobals = new ProductionMaintenanceGlobals();
         const nativeSource = new ClientTimeSource(), random = new ClientRandomGlobals();
         // 고정 시각 모드이면 시각 공급원이 프레임마다 정해진 밀리초만 전진한다(난수 초기화 전에 켜서 유닉스 초도 같은 값에서 시작한다). (2026-11-23 WB04-E1271)
         if (this.options.fixedFrameMs > 0) nativeSource.enableFixed({ frameMilliseconds: this.options.fixedFrameMs });
         const source = new ModTimeSource(nativeSource); this._modTimeSource = source;
-        const sp = new ClientSpGlobals(random, () => source.unixSeconds()); sp.store().initialize();
-        const local = new ClientLocalStateGlobals(), clock = new ClientFrameClock(source, local.gameTicks());
+        const sp = new ClientSpGlobals(random, () => source.unixSeconds(), spAllocation); sp.store().initialize();
+        const local = new ClientLocalStateGlobals(), clock = new ClientFrameClock(source, local.gameTicks(), { deferOrigin: deferClockOrigin }); // 실제 앱은 자산/화면 준비 뒤 원점을 설정하고 독립 장면은 생성 시 원점을 사용할 수 있다.
         // 고정 시각 모드: cpppj 고정 실행은 첫 주 루프 프레임 전에 시계가 4틱(0.1초) 흘러 첫 프레임의 게임 시각이 0.125초다. 시계 원점은 위에서 이미 잡았으므로 그 뒤에 4틱 전진해 같은 출발 시각으로 맞춘다. (2026-11-23 WB04-E1281)
         if (this.options.fixedFrameMs > 0) for (let tick = 0; tick < 4; tick += 1) source.advanceFixed();
         const cloud = new ClientKencloudGlobals(), html = new ClientHtmlWindowGlobals(), connections = this.platform.extensions.invoke('client.connectionGlobals', () => new ClientConnectionGlobals(local), local), activity = new ClientConnectionActivityGlobals();
@@ -1623,8 +1625,8 @@ export class Netstorm {
             // 프레임 고정값과 달리 요청 순간의 벽시각과 게임 시각을 각각 읽는다.
             wallSeconds: () => this._gameClock.wallSeconds(),
             gameSeconds: () => this._gameClock.gameSeconds(),
-            // 브라우저에는 C 런타임 clock()이 없어 같은 Client의 단조 밀리초를 사용한다.
-            clock: () => this._gameClock.milliseconds(),
+            // CRT clock은 호스트 독립 장치가 있으면 그 값을 쓰고 기본 경로는 같은 Client의 기존 밀리초를 유지한다.
+            clock: () => readClientCrtClock(this, () => this._gameClock.milliseconds()),
             // 공통 로그인/타이머 갱신은 메뉴와 화면을 무효화한다. SP 전용 재부착은 같은 Session의 services.refreshSp를 사용한다. (WB04-E1325)
             refresh: () => { if (this._mainMenu) this._mainMenu.dirty = true; this._displayDirty = true; },
             // 비전투·미션·대본 중단을 먼저 제외한 뒤 현재 Session의 전투 종료를 확인한다.
@@ -2003,7 +2005,7 @@ export class Netstorm {
                 playerText: (owner) => owner <= 0 || owner >= 9 ? empty : this._clientPlayers.records().subarray(owner * 180 + 12, owner * 180 + 44),
                 challengePlayerName: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerName', meta, owner),
                 challengePlayerText: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerText', meta, owner),
-                gameTimeSeconds: () => readGameTimeSeconds(game().battleClockStamp(), () => game().battleClockOrigin().value, () => Math.trunc(performance.now())) } };
+                gameTimeSeconds: () => readGameTimeSeconds(game().battleClockStamp(), () => game().battleClockOrigin().value, () => readClientCrtClock(this, () => Math.trunc(performance.now()))) } };
     }
 
     // 게임 메뉴 Pause(Shift-F9)를 실행한다. 원본 `GameMenuActions` 의 Pause 분기가 정지 여부를 읽어 시계·소리를 멈추거나 되돌리고 'Game Paused!' 안내를 만들거나 지운다. 정지·음소거 깊이는 미션을 떠날 때 되돌리도록 센다. (2026-11-20 WB04-E1089)
@@ -2238,7 +2240,7 @@ export class Netstorm {
     _dispatchCampaignAlliance(event) {
         const world = this._campaignWorld; if (!world || !this._clientPlayers || !this._clientChatWindows || !this._clientGameplay) throw new Error('동맹 입력의 실제 월드·Player·채팅 수명 누락');
         handleAllianceRequestInput(event.code, event.y | 0, this._clientChatWindows.allianceRequests, this._clientPlayers.records(), {
-            clock: () => Math.trunc(performance.now()) >>> 0, localOwner: () => this._clientGameplay.player.battleOwner,
+            clock: () => readClientCrtClock(this, () => Math.trunc(performance.now())), localOwner: () => this._clientGameplay.player.battleOwner,
             send: (packet) => world.session().sendMutableLocalPacket(9, packet), tell: (text) => this._openTell(text) });
     }
 
@@ -2310,7 +2312,7 @@ export class Netstorm {
         const production = this._campaignProduction, world = this._campaignWorld, globals = this._clientProductionGlobals;
         if (!production || !world || world.connecting || production.session !== world.session() || !globals || !this._gameData || !this._surfaceStorage) throw new Error('미션 생산 프레임의 현재 수명 오류');
         globals.stockEnabled = this._gameData.readInt('useProductTimers', 1).value >>> 0; globals.bridgeType = this._surfaceStorage.links.bridgeType;
-        production.session.updateProductionContents(); production.maintenance.run();
+        production.session.updateProductionContents(); production.ui.synchronizeTechnologyParent(); production.maintenance.run();
     }
 
     // 생산 패널의 원본 슬롯 명령을 현재 기술 내용물과 실제 커서에 전달한다.
@@ -2515,7 +2517,7 @@ export class Netstorm {
             // T/t: 게임 시간 표시 켜기·끄기다. 정지 중에는 바꾸지 않고(원본 정지 관문) 안내는 Kernel 프레임 뒤에 만든다. (2026-11-20 WB04-E1097)
             else if (gameTimeKey) { if (!release && !this._mainMenu?.dialog) dispatchGameTimeKey(event, this._clientGameplay.showGameTime(), () => this._gameClock.paused()); }
             // F2·Shift-F3·F8 은 표시 키 분배기, F9 는 플레이어 목록 명령 예약이다. 뗌은 소비만 한다. (2026-11-20 WB04-E1087)
-            else if (MISSION_VIEW_KEYS.has(code) || code === MISSION_F9) { if (!release && !this._mainMenu?.dialog) { if (code === MISSION_F9) queuePlayerListKey(event, this._clientInputQueue); else if (dispatchScreenshotKey(event, () => this._saveScreenshot(), (section) => { this._openTell(section); })) { /* Shift-F7 은 화면 저장만 하고 일반 F7 표식 토글로 가지 않는다. */ } else dispatchViewKeyInput(event, this._viewKeyGlobals(), this._viewKeyHooks()); } }
+            else if (MISSION_VIEW_KEYS.has(code) || code === MISSION_F9) { if (!release && !this._mainMenu?.dialog) { if (code === MISSION_F9) queuePlayerListKey(event, this._clientInputQueue); else if (code === 0x760000 && this.platform.extensions.invoke('input.buildReplayKey', () => false, this, event)) { /* 선택된 호스트가 기록 재생 입력을 소비한다. */ } else if (dispatchScreenshotKey(event, () => this._saveScreenshot(), (section) => { this._openTell(section); })) { /* Shift-F7 은 화면 저장만 하고 일반 F7 표식 토글로 가지 않는다. */ } else dispatchViewKeyInput(event, this._viewKeyGlobals(), this._viewKeyHooks()); } }
             else if (isGameMenuCommand(code) && !release && !this._mainMenu?.dialog) { if (this._dispatchCampaignMenuCommand(event)) break; }
             // Player 메뉴·안내 창의 송금 명령(고정 300/700/1000·All·X)이다. 뗌과 열린 창 뒤의 입력은 소비만 한다. (2026-11-20 WB04-E1126)
             else if (isSendMoneyCommand(code)) { if (!release && !this._mainMenu?.dialog) this._dispatchCampaignSendMoney(event); }
@@ -2547,8 +2549,9 @@ export class Netstorm {
         if (!world || !kernel || world.connecting || world.session().connectionCallbackActive()) throw new Error('미션 Kernel 프레임의 현재 World·Kernel 수명 오류');
         // 원본 주 루프의 PollBattleResources(614)는 Kernel 뒤에 간헐천 보충·스펠 소비를 한다. 웹의 finishKernelFrame 은 객체 보기를 다시 읽는 일이라 새로 생긴 간헐천이 같은 프레임에 보이도록 그 앞에 둔다. (2026-11-22 WB04-E1232)
         world.prepareKernelFrame(); kernel.runFrame(); world.runBattleResources(); world.finishKernelFrame();
+        if (!this._surfaceStorage.ownerMode.battle) pollNetstormNonBattleCompletion(this); // 비전투 Fort/Editor도 같은 현재 Player의 원문 SID 진단을 실행한다.
         // 원본 00439b39: Kernel 뒤/시간 안내 앞의 전투 주기 재접속 저장이다. 전투 World에서만 실제 wall로 만료를 검사하며 파일 저장은 제품 Login 장치가 맡는다. 웹은 기존 분기로 둔다. (2026-12-09 WB04-E1857)
-        if (this._surfaceStorage.ownerMode.battle) this.platform.extensions.invoke('battle.pollReconnectSave', () => false, this);
+        if (this._surfaceStorage.ownerMode.battle) { this.platform.extensions.invoke('battle.pollReconnectSave', () => false, this); this.platform.extensions.invoke('battle.pollCompletion', () => false, this); } // 일반 전투 종료 판정도 주기 저장 뒤 원래 위치에서 실행한다.
         // 원본 `00439b43..64`: 전투 모드이고 T 키로 켠 게임 시간 표시 값이 있으면 매 프레임 Game Time 안내(종류 16, 0.1초 기한)를 같은 20칸 표에 요청한다. (2026-11-20 WB04-E1097)
         if (this._surfaceStorage.ownerMode.battle && this._clientGameplay.showGameTime().value) this._campaignProduction?.ui?.warnings()?.gameTimeStatus();
     }
@@ -3798,7 +3801,7 @@ export class Netstorm {
     _idleMainMenuActivity() {
         const menu = this._mainMenu, settings = this._settings, state = this._mainMenuActivity;
         if (!menu || !settings || this._campaignDisplayActive()) { state.armed = false; return; }
-        const now = () => this._frameSeconds, here = this._input.pointer;
+        const now = () => this.platform.extensions.invoke('mainMenu.activityNow', () => this._frameSeconds, this), here = this._input.pointer;
         if (!state.armed) { state.armed = true; state.deadline = now() + 45; state.pointer = { x: here.x, y: here.y }; }
         let demo = false;
         idleMainMenuActivity(state, () => settings.get('autoDemo') === 1, () => menu.dialog || this._settingsPanel ? 1 : 0, () => this._input.pointer, () => menu.dialog || this._settingsPanel ? 1 : 0, 0,
@@ -4042,7 +4045,9 @@ export class Netstorm {
     // 그렇게 하면 미션 이후의 난수열(게임 난수 모드 0 은 고정 시드)이 원본과 한 칸 어긋난다. 곡 받기 실패는 오류로 기록하되 게임은 계속한다. (2026-11-20 WB04-E1119, 2026-11-23 WB04-E1258: 공유 게임 난수로 교체)
     _beginSceneMusic() {
         const audio = this._audio;
-        if (!audio || audio.closed || !this.options.audio || !this._gameClock || !this._assetLoader) return;
+        if (!this._gameClock || !this._clientSceneMusicState || !this._clientRandom) return;
+        if (!audio || audio.closed || !this.options.audio) { this._startClientSceneMusicForState(true); return; }
+        if (!this._assetLoader) return;
         this._endSceneMusic();
         const loader = this._missionAudioLoader();
         this._sceneMusic = new SceneMusicDriver({
@@ -4056,6 +4061,18 @@ export class Netstorm {
             onError: (error, name) => { if (this._audio === audio) reportGameError('scene-music', error, { state: this._state, asset: name }); },
         });
         this._sceneMusic.begin();
+    }
+
+    // 실제 State 정리/전투 시작은 출력 장치가 없어도 같은 장면 감독을 실행한다. 재생 가능한 장치의 기존 적재 수명은 유지한다.
+    _startClientSceneMusicForState(battle) {
+        const audio = this._audio;
+        if (audio && !audio.closed && this.options.audio) { if (battle) this._beginSceneMusic(); else this._endSceneMusic(); return; }
+        if (!this._gameClock || !this._clientSceneMusicState || !this._clientRandom) throw new Error('비활성 장면 음악의 실제 Client 수명 누락');
+        if (!this._sceneMusic?.outputDisabled) this._sceneMusic = new SceneMusicDriver({ audio: null, state: this._clientSceneMusicState,
+            wallSeconds: () => this._gameClock.wallSeconds(), random: { next: limit => this._clientRandom.game.next(limit) },
+            weatherSound: name => this._clientSoundPlayer?.playByName(name, 0, 0, 0, 0, 0), thunderFlash: () => this._startThunderFlash(0),
+        });
+        this._sceneMusic.startForState(battle);
     }
 
     // 미션을 떠날 때 장면 음악 구동기를 끝내고 메뉴 곡으로 돌아간 뒤 비운다. 시작하지 않았으면 아무 일도 없다. (2026-11-20 WB04-E1119)
@@ -4766,7 +4783,7 @@ export class Netstorm {
 
     // 같은 앱/Client/시계가 살아 있을 때만 완료한 Poll 뒤쪽을 한 번 실행한다. 숨김/종료/모드 대기는 기존 프레임 정책을 따른다.
     _finishStateFrame(frame) {
-        if (this._stateFrame !== frame || this._root !== frame.root || this._loadGeneration !== frame.generation || this._gameClock !== frame.clock || this._clientLocal !== frame.local || this._canvas !== frame.canvas) {
+        if (this._stateFrame !== frame || this._root !== frame.root || this._loadGeneration !== frame.generation || this._gameClock !== frame.clock || this._clientLocal !== frame.local || this._canvas !== frame.canvas || (frame.stage === 'input' && this._campaignWorld !== frame.world)) {
             if (this._stateFrame === frame) this._stateFrame = null;
             frame.resolve(false); return;
         }
@@ -4775,7 +4792,7 @@ export class Netstorm {
         try {
             if (frame.failed) throw frame.error;
             if (typeof frame.handled !== 'boolean') throw new TypeError('비동기 호스트 프레임 경계의 실제 불리언 완료 필요');
-            const continuation = frame.stage === 'connection' ? this._onFrameAfterConnectionHealth(frame.now) : frame.stage === 'network' ? this._onFrameAfterNetworkPump(frame.now, frame.handled) : frame.stage === 'localState' ? this._onFrameAfterLocalStatePoll(frame.now) : this._onFrameAfterStatePoll(frame.now, frame.handled);
+            const continuation = frame.stage === 'input' ? this._onFrameAfterInput(frame.now) : frame.stage === 'connection' ? this._onFrameAfterConnectionHealth(frame.now) : frame.stage === 'network' ? this._onFrameAfterNetworkPump(frame.now, frame.handled) : frame.stage === 'localState' ? this._onFrameAfterLocalStatePoll(frame.now) : this._onFrameAfterStatePoll(frame.now, frame.handled);
             frame.resolve(continuation?.then ? continuation : true);
         } catch (error) { this._reportFrameError(error, frame.now); frame.resolve(false); }
     }
@@ -4787,7 +4804,7 @@ export class Netstorm {
         Promise.resolve(result).then((handled) => { frame.handled = handled; frame.ready = true; this._finishStateFrame(frame); }, (error) => { frame.error = error; frame.failed = true; frame.ready = true; this._finishStateFrame(frame); });
         this._finishStateFrame(frame); // Poll의 동기 접두가 이미 앱을 반납/교체했으면 기다림이나 그리기도 시작하지 않는다.
         if (this._stateFrame !== frame) return frame.promise;
-        try { this._render(now); this._startFrameLoop(); }
+        try { if (stage !== 'input') this._render(now); this._startFrameLoop(); } // 동기 C++ 입력의 OS 준비 중에는 기존 출력만 유지해 추가 Renderer/RNG를 실행하지 않는다.
         catch (error) { this._cancelStateFrame(); throw error; }
         return frame.promise;
     }
@@ -4810,7 +4827,7 @@ export class Netstorm {
         if (this._stateFrame) {
             const frame = this._stateFrame;
             this._finishStateFrame(frame);
-            if (this._stateFrame === frame) { this._render(this._frameSeconds * 1000); this._startFrameLoop(); }
+            if (this._stateFrame === frame) { if (frame.stage !== 'input') this._render(this._frameSeconds * 1000); this._startFrameLoop(); }
             else if (!frame.ready) this._startFrameLoop();
             return frame.promise;
         }
@@ -4880,10 +4897,8 @@ export class Netstorm {
         return this._onFrameAfterNetworkPump(now, hostPacketsHandled);
     }
 
-    // slot4 메타 대기 뒤의 World 패킷·Guide·입력·Kernel 꼬리다. 같은 프레임의 Poll/소리/메타 수신을 반복하지 않는다.
-    _onFrameAfterNetworkPump(now, hostPacketsHandled) {
-        const packetWorld = this._campaignWorld;
-        if (!hostPacketsHandled && packetWorld && !packetWorld.session().connectionCallbackActive()) packetWorld.session().pumpLocalConnection();
+    // 같은 패킷 처리 뒤 Ready/Session·HUD 준비만 실행한다. 재생기도 캡처/입력/Guide를 반복하지 않고 같은 부모를 호출한다.
+    _prepareFrameWorldAfterNetwork() {
         // Ready인 같은 미션에 Start·Tutorial을 준비한 뒤 World 연결 관문을 연다.
         const readyWorld = this._campaignWorld;
         if (this._state === AppState.MAIN_MENU && readyWorld?.connecting && !readyWorld.session().connectionCallbackActive() && readyWorld.session().localConnectionReady()) {
@@ -4895,6 +4910,13 @@ export class Netstorm {
         // State7에서 생성한 HUD의 실제 Session/Form 도킹은 FinishMissionWorldLoad 위치에서 수행한다. Guide의 기술 추가보다 패널 Form(SID 순서)이 먼저다. (E1305·E1383)
         if (this._campaignDisplayActive() && !this._campaignProduction?.maintenance) this._prepareCampaignProduction();
         if (this._campaignDisplayActive() && !this._campaignProduction.worldBound) this._prepareCampaignProductionUi();
+    }
+
+    // slot4 메타 대기 뒤의 World 패킷·Guide·입력·Kernel 꼬리다. 같은 프레임의 Poll/소리/메타 수신을 반복하지 않는다.
+    _onFrameAfterNetworkPump(now, hostPacketsHandled) {
+        const packetWorld = this._campaignWorld;
+        if (!hostPacketsHandled && packetWorld && !packetWorld.session().connectionCallbackActive()) packetWorld.session().pumpLocalConnection();
+        this._prepareFrameWorldAfterNetwork();
         // 원본 루프 8번의 Guide를 상태·패킷 처리 뒤, 입력 처리보다 먼저 실행한다.
         this._clientGuide?.run();
         this._mods?.beforeInput();
@@ -4902,6 +4924,16 @@ export class Netstorm {
         // 같은 입력 단계에서 호스트 모달이 큐를 맡으면 월드 입력으로 중복 전달하지 않는다.
         const hostInputHandled = this.platform.extensions.invoke('input.frame', () => false, this);
         if (!hostInputHandled && this._campaignDisplayActive()) this._runCampaignInputFrame();
+        const pendingInput = this.platform.extensions.invoke('input.pending', () => null, this);
+        if (pendingInput?.then) {
+            const owner = { root: this._root, generation: this._loadGeneration, clock: this._gameClock, local: this._clientLocal, canvas: this._canvas, world: this._campaignWorld }; // 실제 입력을 소비한 같은 앱/World만 준비 뒤 재개할 수 있다.
+            return this._waitForStateFrame(Promise.resolve(pendingInput).then(() => false), now, owner, 'input');
+        }
+        return this._onFrameAfterInput(now);
+    }
+
+    // 실제 입력의 비동기 MOD/OS 준비 뒤쪽이다. Capture·State Poll·Guide·입력을 다시 실행하지 않는다.
+    _onFrameAfterInput(now) {
         if (this._state === AppState.MAIN_MENU) {
             // 원본 UserInput 은 매 프레임 마우스 위치를 폴링해 Gump 에 알린다. 그래서 포인터가 멈춰 있어도 그 아래에 새로 열린 펼침 메뉴 행이 바로 강조된다
             // (cpppj 오라클 help-popup/options-popup 관측). 브라우저는 포인터가 움직일 때만 사건을 주므로 마지막 포인터 위치를 매 프레임 다시 알린다. (2026-11-07 WB02-H)
@@ -4914,6 +4946,7 @@ export class Netstorm {
         }
         // 원본439ad8의 연결 감시/로그인 타이머는 입력 뒤·Ambient/Wind 앞이다. 기본 플랫폼은 기존 프레임을 유지한다.
         const owner = { root: this._root, generation: this._loadGeneration, clock: this._gameClock, local: this._clientLocal, canvas: this._canvas }; // 호스트의 동기 접두도 원래 앱 세대를 바꿀 수 있으므로 호출 전에 보관한다.
+        if (this._state === AppState.MAIN_MENU && this._surfaceStorage && !this._surfaceStorage.ownerMode.battle) pollNetstormMenuConnectionHealth(this); // 실제 자산 소유자가 준비된 비전투 메뉴/Fort에서 원래 heartbeat와 로그인 타이머를 갱신한다.
         const pending = this.platform.extensions.invoke('battle.pollConnectionHealth', () => false, this); // 실제 서버 인수 완료 전 Kernel/RNG/다음 입력을 진행하지 않는다.
         if (pending?.then) return this._waitForStateFrame(pending.then(() => false), now, owner, 'connection');
         return this._onFrameAfterConnectionHealth(now);
@@ -4925,6 +4958,7 @@ export class Netstorm {
         // 원본 주 루프는 주변음·바람 뒤에 RunClientBridgeDecay(00422bc0)와 SceneFrame(469f60: 미션 장면 음악의 곡 기한을 확인해 다음 원소 곡으로 넘김)을 이 순서로 하고, 그 뒤에 미니맵 갱신·Gump 정리·Kernel 이 온다.
         // 장면 음악이 곡을 고를 때 쓰는 Game 난수는 주변음·바람과 같은 줄이라 이 순서가 난수열을 정한다. 이전에는 장면 음악을 입력보다 앞에서 했고 다리 붕괴는 Kernel 준비 안에 있었다. (2026-11-23 WB04-E1266, 장면 음악 연결 2026-11-20 WB04-E1119)
         if (this._campaignDisplayActive()) this._campaignWorld.runBridgeDecay();
+        else if (this._state === AppState.MAIN_MENU && !this._campaignWorld) runNetstormMenuBridgeDecay(this);
         this._sceneMusic?.frame();
         // 원본 Kernel 단계에서 같은 현재 World를 준비하고 단일 Client Kernel을 실행한다.
         // 원본 메인 루프는 Gump Idle(464170) 앞에서 죽은 Gump 정리(004662b0 cleanupGumps)를 매 프레임 한 번 실행한다. 이 정리가 없으면 만료된 안내(Game Time 등)가 Kill 큐에만 쌓이고 등록표에서 빠지지 않아
@@ -4934,7 +4968,10 @@ export class Netstorm {
         // 로그인 중에도 원본 자원 프레임의 기한 예약을 실행한다. 활성 월드는 위 Kernel 프레임에서 이미 호출했다. (WB04-E1313)
         else if (this._state === AppState.MAIN_MENU && this._campaignWorld && !this._campaignWorld.session().connectionCallbackActive()) {
             this.platform.extensions.invoke('battle.idleWaiting', () => false, this); this._campaignWorld.runBattleResources();
+            // 일반 LAN은 로그인 대기에도 자원 프레임 뒤 실제 재접속 저장 기한을 갱신한다. 웹 기본 장치는 효과가 없다.
+            if(this._surfaceStorage?.ownerMode.battle){this.platform.extensions.invoke('battle.pollReconnectSave', () => false, this);this.platform.extensions.invoke('battle.pollCompletion', () => false, this);} // 로그인 대기도 원래 종료 프레임의 현재 State 관문을 실행한다.
         }
+        else if (this._state === AppState.MAIN_MENU && !this._campaignWorld) runNetstormMenuKernelFrame(this);
         this._syncDialogToMapView();
         this._render(now);
         // 원본 주 루프 13번(439c33): 화면을 그린 뒤 Player 결과 알림을 한다. known 이고 전투 모드일 때만 Session 이 필요하다. (2026-11-22 WB04-E1233)
@@ -4957,7 +4994,7 @@ export class Netstorm {
         if (!parent) return;
         if (parent > 65535 || parent >= storage.pool.capacity) throw new RangeError('번개 기술 부모의 실제 SID 범위');
         const process = new ThunderProcess(this._hostScreenMode()?.fullScreen ?? false, {
-            wallSeconds: () => clock.wallSeconds(),
+            wallSeconds: () => clock.time().wall, // 번개 초기화와 진행은 C++처럼 현재 프레임에 고정한 벽시각을 공유한다.
             fullScreen: () => this._hostScreenMode()?.fullScreen ?? false,
             readPalette: (start, count, destination) => {
                 const pal = screen.palette();
