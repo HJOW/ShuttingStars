@@ -49,6 +49,7 @@ const CHAT_OPTION_KEYS = new Set(['ShowBattle', 'ShowEveryone', 'ShowAllies', 'S
 import { ClientChatManagerGlobals, makeClientChatPacketHooks } from './core/client-chat-manager-globals.js';
 import { ClientDotCommandGlobals } from './ui/dot-command-globals.js';
 import { createRawChatWindowContext } from './ui/raw-chat-window-context.js';
+import { stepMonitorTime, monitorCalendarText, submitTemporaryChatFormat } from './core/raw-monitor-time.js'; // 시간 감시의 장기 상태와 실제 채팅 제출을 연결한다.
 import { dispatchChatPacket } from './ui/raw-chat-receive.js';
 import { bindClientChatMessage, bindClientChatRecipients, bindClientChatSubmit, findClientChatSenderOwner, initializeClientChatManager, initializeClientIssueCommands, refreshClientChatRankPrefix } from './core/client-chat-runtime.js';
 import { captureSessionStateDump, formatSessionStateDump } from './core/session-state-dump.js';
@@ -142,7 +143,7 @@ import { resolveMissionBeginName } from './core/mission-name-alias.js';
 import { WORLD_DESTINATION_SELECTED_COMMAND } from './core/raw-user-selection.js';
 import { ClientRandomGlobals } from './core/random.js';
 import { ClientSpGlobals } from './core/client-sp-globals.js';
-import { ClientSubscriberGlobals } from './core/client-subscriber-globals.js';
+import { ClientSubscriberGlobals, SUBSCRIBER_HANDLE_BYTES } from './core/client-subscriber-globals.js';
 import { ClientGameplayGlobals } from './core/client-gameplay-globals.js';
 import { ClientCoreDataGlobals } from './core/client-core-data-globals.js';
 import { ClientPlayerRecords } from './core/client-player-records.js';
@@ -1052,6 +1053,8 @@ export class Netstorm {
         this._clientRandom = random; this._clientSp = sp; this._clientLocal = local; this._gameClock = clock; this._hiddenGamePause = Boolean(hidden);
         bindClientMenuAudioState(this, local);
         this._clientKencloud = cloud; this._clientHtml = html; this._clientConnections = connections; this._clientConnectionActivity = activity;
+        // World가 없을 때 현재 메뉴에서 빌리는 독립 사용자 이름 사본이다.
+        this._clientMapUserName = new Uint8Array(SUBSCRIBER_HANDLE_BYTES);
         this._clientSubscriber = subscriber; this._clientGameplay = gameplay; this._clientCoreData = coreData; this._clientPlayers = players; this._clientTemplates = templates; this._clientFort = fort;
         this._clientSoundNames = soundNames;
         this._clientChatRecords = chatRecords; this._clientChatChannels = chatChannels; this._clientChatWindows = new ClientChatWindowGlobals();
@@ -1106,9 +1109,25 @@ export class Netstorm {
         globals.rotationMode().value = this._gameData.readInt('rotmode', 0).value >>> 0;
     }
 
+    // 현재 Client의 메뉴 옵션 DWORD 세 개를 원본 ReadInt처럼 누락 시 보존하며 같은 저장소에 해석한다.
+    _syncClientMainMenuOptions() {
+        const local = this._clientLocal, data = this._gameData; if (!local || !data) return;
+        for (const [key, box] of [['tellTips', local.tellTips()], ['tipNumber', local.tipNumber()], ['autoDemo', local.autoDemo()]]) { // 원문 순서와 현재 DWORD를 사용한다.
+            box.value = data.readInt(key, box.value | 0).value >>> 0;
+        }
+    }
+
+    // 원본 시간 감시 옵션을 실제 Client 장기 상태에 읽고 설정 해석마다 자동 재시작 DWORD를 1로 둔다.
+    _syncClientMonitorOptions() {
+        const local = this._clientLocal, activity = this._clientConnectionActivity, data = this._gameData; if (!local || !activity || !data) return;
+        activity.autoRestart().value = 1; const monitor = local.monitorTime();
+        monitor.monitor = data.readInt('monitor', monitor.monitor).value;
+        monitor.alert = data.readInt('alert', monitor.alert).value;
+    }
+
     // 전체 State 부모가 선택한 위치에서 현재 웹 설정의 기존 소비자들을 다시 해석한다.
     _interpretClientStateOptions() {
-        this._syncClientCloudOptions(); this._syncClientHelpWord(); this._syncClientOwnerColorOptions(); this._syncClientCursorOptions();
+        this._syncClientCloudOptions(); this._syncClientHelpWord(); this._syncClientOwnerColorOptions(); this._syncClientCursorOptions(); this._syncClientMonitorOptions(); this._syncClientMainMenuOptions();
         this._surfaceStorage.transmission.state.compress = this._gameData.readInt('cs', this._surfaceStorage.transmission.state.compress).value | 0;
         if (this._clientTrace) this._clientTrace.log.level = this._gameData.readInt('tracelevel', this._clientTrace.log.level).value | 0;
         this._applySettings();
@@ -1415,6 +1434,8 @@ export class Netstorm {
             return this._clientInputQueue;
         } }, services);
         services.assets.queueCommand = services.developerQueue;
+        // 기록 레이블은 선택된 호스트의 같은 Client 파일에만 쓴다.
+        services.developerRecordLabel = (name) => this.platform.extensions.invoke('developer.recordLabel', () => { throw new Error('개발자 addLabel의 실제 기록 파일 미연결'); }, this, name);
         // 건설17의 검증된 CPP x64 할당 입력을 Session에 명시한다. 원본 공통 입자 상수로 일반화하지 않는다.
         services.particlePaletteInput = CLIENT_PARTICLE_PALETTE_INPUT;
         // 객체 소멸 통지는 같은 Client의 현재 Gump 등록 ID에 전달한다.
@@ -1796,7 +1817,9 @@ export class Netstorm {
         const session = world.session(), cursor = session.cursor(); gump.setFormHost(session.gumpFormHost());
         const client = { getRenderer: () => this._clientRenderer, fonts: () => this._resources.fonts,
             translate: (text) => this._resources.translate(text), poll: (code) => this._clientInputPoll.poll(code),
-            getCursor: () => ({ set: (number) => { this._campaignCursor = number >>> 0; this._applyCursor(); } }) };
+            getCursor: () => ({ set: (number) => { this._campaignCursor = number >>> 0; this._applyCursor(); } }),
+            // 실제 기록을 선택한 때만 현재 호스트의 동일 Client 장치를 빌린다.
+            recordDeveloperBuildPlacement: (...args) => this.platform.extensions.invoke('cursor.recordDeveloperBuildPlacement', () => { throw new Error('커서의 실제 건설 기록 장치 미연결'); }, this, ...args) };
         const node = (token) => { const current = gump.node(token); if (!current) throw new Error('미션 커서의 실제 Gump 토큰 누락'); return current; };
         const controls = { pickGump: (point) => gump.events().pickTopLevel(point),
             dispatchGump: (token, ...args) => gump.events().dispatch(token, ...args), gumpParentSid: (token) => node(token).object,
@@ -1857,7 +1880,7 @@ export class Netstorm {
         const currentWorld = () => { const world = this._campaignWorld; if (!world) throw new Error('HUD 효과의 현재 실제 World 미연결'); return world; };
         const context = new ProductionControlContext(this._surfaceStorage, this._clientGameplay, this._clientPlayers, this._clientGameplay.battleOptionsOwner(), this._clientSp, this._clientColorSort.ownerTables);
         const devices = {
-            now: () => this._gameClock.wallSeconds(), gameSeconds: () => this._gameClock.gameSeconds(), translate: (value) => this._menuLabel(value),
+            now: () => this._gameClock.wallSeconds(), gameSeconds: () => this._gameClock.time().game, translate: (value) => this._menuLabel(value), // 비용 표시는 같은 프레임의 고정 게임 시각을 읽는다.
             sound: (name) => this._clientSoundPlayer.play(this._clientSoundNames.lookup(name), 0, 0, 0, 0, 0), tell: (section) => this._openTell(section),
             about: () => { throw new Error('생산 정보 메뉴 미연결'); },
             menu: { data: this._gameData, helpWord: () => this._clientLocal.helpWord().get(),
@@ -2133,19 +2156,41 @@ export class Netstorm {
         return Number.parseInt(String(stored), 10) | 0;
     }
 
+    // 현재 World는 같은 Session 이름을 읽고 World가 없으면 마지막 메뉴 이름 사본을 읽는다.
+    _currentClientChatName() {
+        const bytes = this._campaignWorld ? this._clientSubscriber?.handle() : this._clientMapUserName;
+        if (!(bytes instanceof Uint8Array) || bytes.length !== SUBSCRIBER_HANDLE_BYTES) throw new Error('Chat 현재 이름의 실제 64BYTE 소유자 누락');
+        const end = bytes.indexOf(0); return String.fromCharCode(...bytes.subarray(0, end < 0 ? bytes.length : end));
+    }
+
+    // World를 반납하기 직전에 현재 이름만 별도 메뉴 사본으로 보존한다.
+    _rememberClientWorldName() {
+        if (!this._campaignWorld || !(this._clientMapUserName instanceof Uint8Array)) throw new Error('Chat 이름 복사의 실제 World 수명 누락');
+        const bytes = this._clientSubscriber.handle(), end = bytes.indexOf(0); this._clientMapUserName.fill(0);
+        this._clientMapUserName.set(bytes.subarray(0, end < 0 ? bytes.length : end));
+    }
+
+    // 같은 Client의 최초 점 명령과 Chat manager를 자산/설정 준비 뒤 한 번만 설치한다.
+    _ensureClientChatInitialized() {
+        if (this._clientChatInitialized) return;
+        if (!this._gameData || !this._clientChatManager || !this._clientDotCommands || !this._clientCoreData || !this._clientSubscriber) throw new Error('Chat 최초 Client/설정 수명 누락');
+        const client = this._campaignChatClient(); initializeClientIssueCommands(client); initializeClientChatManager(client); this._clientChatInitialized = true;
+    }
+
     // 미션 채팅 창의 제출·수신·옵션 장치 묶음이다(원본 `UberGump::MakeChatContext`). 제출은 원본 파이프라인(대상 해석→점 명령 분배→say→패킷)을 쓰고, 단독 미션은 로컬 서버(9)를 거쳐 41h 수신으로 돌아와 로그에 나온다. (2026-11-22 WB04-E1172)
     _campaignChatDevices(production, getUi) {
         const client = this._campaignChatClient(), surface = this._surfaceStorage;
         // Client 수명에 한 번만 점 명령 네 개와 chat manager 를 초기화한다.
-        if (!this._clientChatInitialized) { initializeClientIssueCommands(client); initializeClientChatManager(client); this._clientChatInitialized = true; }
+        this._ensureClientChatInitialized();
         const byteString = (text) => Array.from(displayTextCodec.encode(text), (byte) => String.fromCharCode(byte)).join('');
-        const nameText = () => { const bytes = this._clientSubscriber.handle(), end = bytes.indexOf(0); return String.fromCharCode(...bytes.subarray(0, end < 0 ? bytes.length : end)); };
+        const nameText = () => this._currentClientChatName();
         const nameBytes = () => Uint8Array.from([...nameText()].map((letter) => letter.charCodeAt(0) & 0xff).concat(0));
         const context = createRawChatWindowContext({ translate: (text) => byteString(this._resources.translate(text)) });
         bindClientChatRecipients(context, client, surface, nameText);
+        const zeroAddress = new Uint8Array(20); // 로컬 fallback의 현재 IPv4 주소 물리다.
         const packet = { ...makeClientChatPacketHooks(this._clientChatManager), currentName: nameBytes, read: (address) => this._readChatGlobal(address),
             send: (target, bytes) => { if (!this._campaignWorld) throw new Error('일반 Chat 송신의 현재 실제 월드 없음'); this._campaignWorld.session().sendMutableLocalPacket(target, bytes); },
-            log: (level, text) => console.info(`Netstorm: ${String(text).trim()}`), zeroAddress: () => {}, localReceive: (bytes) => this._receiveCampaignChat(bytes) };
+            log: (level, text) => console.info(`Netstorm: ${String(text).trim()}`), zeroAddress: () => { zeroAddress.fill(0); zeroAddress[0] = 2; }, localReceive: (bytes) => { if (zeroAddress[0] !== 2) throw new Error('Chat 로컬 fallback의 현재 zero 주소 없음'); this._receiveCampaignChat(bytes); } };
         bindClientChatMessage(context, client, surface, nameText, packet); // 이름 getter 는 문자열이고, 패킷의 현재 이름만 NUL 포함 바이트이다.
         const menus = { chatGeometryBackend: () => getUi().chat().chatGeometryBackend(), invokeChatCommand: (callback) => getUi().chat().invokeChatCommand(callback), printChat: (text) => getUi().chat().printChat(text) };
         bindClientChatSubmit(context, client, menus);
@@ -2159,7 +2204,7 @@ export class Netstorm {
     // 41h 채팅 패킷 수신이다(원본 `ReceiveNativePacketChat`): 무시·채널·관계 옵션을 거쳐 로그에 줄을 더하고 필요하면 채팅 영역을 연다. 채팅 창이 없으면 아무것도 하지 않는다. (2026-11-22 WB04-E1172)
     _receiveCampaignChat(packet) {
         const chat = this._campaignProduction?.ui?.chat(); if (!chat?.current()) return;
-        const client = this._campaignChatClient(), name = () => { const bytes = this._clientSubscriber.handle(), end = bytes.indexOf(0); return String.fromCharCode(...bytes.subarray(0, end < 0 ? bytes.length : end)); };
+        const client = this._campaignChatClient(), name = () => this._currentClientChatName();
         dispatchChatPacket(packet, {
             read: (address) => this._readChatGlobal(address), ignored: (subscriber) => this._clientChatWindows.ignored.includes(subscriber), config: (key) => this._chatOption(key),
             owner: (subscriber) => findClientChatSenderOwner(client, this._surfaceStorage, name(), subscriber), wake: () => {}, sound: (file) => this._clientSoundPlayer?.play(this._clientSoundNames.lookup(file), 0, 0, 0, 0, 0),
@@ -2450,9 +2495,12 @@ export class Netstorm {
             // 원본 ESC: 선택을 먼저 정리하고 조각을 들고 있으면(커서 잠금 0) 취소, 아니면 가로 게임 메뉴막대를 열거나 닫는다. (2026-11-20 WB04-E1084)
             else if (cursorCancel && !release && !this._mainMenu?.dialog && world.session().cursorDropSettings().lockDepth !== 0) { world.resetSelection(); this._toggleCampaignGameMenu(); }
             else if ((code === MISSION_F4 || code === MISSION_F5 || code === MISSION_F6 || selectionKey || productionKey || cursorCancel || code === InputCode.rightButton) && !release && !this._mainMenu?.dialog) {
-                const picked = user.event(event);
-                if (code === InputCode.rightButton && picked) {
-                    const ui = this._campaignProduction?.ui; if (ui && !ui.openPriest(picked, event) && !ui.openFactory(picked, event)) ui.openObject(picked, event);
+                if (code === MISSION_F6 && this.platform.extensions.invoke('input.buildRecordKey', () => false, this, event)) { /* 선택된 호스트만 Ctrl+F6을 소비한다. */ }
+                else {
+                    const picked = user.event(event);
+                    if (code === InputCode.rightButton && picked) {
+                        const ui = this._campaignProduction?.ui; if (ui && !ui.openPriest(picked, event) && !ui.openFactory(picked, event)) ui.openObject(picked, event);
+                    }
                 }
             }
             else if (code === 0x02000017 && !release && !this._mainMenu?.dialog) {
@@ -2682,7 +2730,7 @@ export class Netstorm {
         this._clientChatRecords = null; this._clientChatChannels = null; this._clientChatWindows = null;
         this._clientChatManager = null; this._clientDotCommands = null; this._clientChatInitialized = false;
         this._clientPaletteScreen = null; this._clientColorSort = null; this._clientRenderer = null; this._clientSurfaceDisplay = null; this._clientRendererFrame = null;
-        this._clientTemplates = null; this._clientPlayers = null; this._clientCoreData = null; this._clientGameplay = null; this._clientSubscriber = null;
+        this._clientTemplates = null; this._clientPlayers = null; this._clientCoreData = null; this._clientGameplay = null; this._clientSubscriber = null; this._clientMapUserName = null;
         this._clientKernel = null; this._surfaceStorage = null; this._gameAssets = null; this._clientTrace = null; this._clientProductionGlobals = null; this._campaignCamera = null; this._clientMinimapState = null; this._clientMinimapGlobals = null;
         this._missionAudioAssets?.dispose(); this._missionAudioAssets = null;
         if (this._audio) {
@@ -2799,9 +2847,10 @@ export class Netstorm {
             this._syncClientCloudOptions(); this._syncClientHelpWord();
             if (!this._clientPaletteScreen) this._initializeClientPalette(this._gameAssets);
             if (!this._clientColorSort.mapsReady) this._initializeClientPaletteCache(this._gameAssets);
-            this._syncClientOwnerColorOptions(); this._syncClientCursorOptions();
+            this._syncClientOwnerColorOptions(); this._syncClientCursorOptions(); this._syncClientMonitorOptions(); this._syncClientMainMenuOptions();
             if (!this._clientGump) this._initializeClientGump();
             if (!this._clientGuide) this._initializeClientGuide();
+            this._ensureClientChatInitialized(); // 원본 map mode는 메뉴/World 첫 프레임 전에 같은 장기 Chat 소유자를 구성한다.
             // 자산·같은 Player/Core·현재 UI가 준비된 Client만 호스트의 장기 전송에 공개한다.
             this.platform.extensions.invoke('client.ready', () => {}, this);
             await this.options.prepare(this);
@@ -3336,13 +3385,13 @@ export class Netstorm {
         if (key === 'sound' || key === 'music' || key === 'soundVolume' || key === 'musicVolume' || key === 'swapLeftRightSpeakers') this._applySettings();
         const value = this._settings?.get(key);
         if (value !== undefined) this._gameData?.set(key, value, { silent: true });
-        this._syncClientCloudOptions(); this._syncClientHelpWord(); this._syncClientOwnerColorOptions(); this._syncClientCursorOptions();
+        this._syncClientCloudOptions(); this._syncClientHelpWord(); this._syncClientOwnerColorOptions(); this._syncClientCursorOptions(); this._syncClientMonitorOptions(); this._syncClientMainMenuOptions();
     }
 
     // 게임 데이터 설정 층에 쓴 값을 저장소로 옮긴다(원본에서는 메인 루프가 변경 표시를 보고 options.cfg 를 저장한다). 진행 값(`Done*`)은 진행 저장소에,
     // 설정 키(대소문자 무시)는 설정 저장소에 넣어 로컬 저장소에 바로 저장한다. 그 밖의 값(`global.` 실행 중 값 등)은 저장하지 않는다. (2026-10-30 WB03-H)
     _onConfigWrite(key, value) {
-        this._syncClientCloudOptions(); this._syncClientHelpWord(); this._syncClientOwnerColorOptions(); this._syncClientCursorOptions();
+        this._syncClientCloudOptions(); this._syncClientHelpWord(); this._syncClientOwnerColorOptions(); this._syncClientCursorOptions(); this._syncClientMonitorOptions(); this._syncClientMainMenuOptions();
         if (isProgressKey(key)) {
             this._progress?.set(key, value);
             return;
@@ -3358,7 +3407,7 @@ export class Netstorm {
         if (!data || !this._settings || !this._progress) return;
         // 설정과 진행 값을 하나씩 옮긴다.
         for (const [key, value] of Object.entries({ ...this._settings.snapshot(), ...this._progress.snapshot() })) data.set(key, value, { silent: true });
-        this._syncClientCloudOptions(); this._syncClientHelpWord(); this._syncClientCursorOptions();
+        this._syncClientCloudOptions(); this._syncClientHelpWord(); this._syncClientCursorOptions(); this._syncClientMonitorOptions(); this._syncClientMainMenuOptions();
     }
 
     // 현재 설정(소리 켜짐·음악 켜짐·음량 단계)을 재생기에 적용한다. 음악을 다시 켠 경우 메인 메뉴 곡을 이어 재생한다. (2026-10-29 WB03-F)
@@ -4583,6 +4632,10 @@ export class Netstorm {
         }
         // 조합 중 Enter 등은 기존 메뉴 명령으로도 중복 실행하지 않는다.
         if (this._clientNativeInputEnabled && (this._clientComposing || event.isComposing)) return;
+        // World 없는 Electron 메뉴의 기록 키만 같은 Client 입력 큐에 넣는다. 웹은 기존 입력을 유지한다.
+        if (!this._clientNativeInputEnabled && !this._clientComposing && !event.isComposing && !this._modPanel && this._clientInputQueue && !this._campaignWorld && this._state === AppState.MAIN_MENU && !this._mainMenu?.dialog && event.code === 'F6' && event.ctrlKey && this.platform.extensions.invoke('input.menuBuildRecordEnabled', () => false, this)) {
+            event.preventDefault(); queueBrowserVirtualKeyEvent(this._clientInputQueue, event, this._input.pointer, false); this._retryAudioOnGesture(); return;
+        }
         if (!this._clientNativeInputEnabled && this._campaignDisplayActive() && !this._mainMenu?.dialog && (event.code === 'F4' || event.code === 'F5' || event.code === 'F6' || event.code === 'F2' || event.code === 'F3' || event.code === 'F7' || event.code === 'F8' || event.code === 'F9' || event.code === 'Pause' || event.code === 'ArrowLeft' || event.code === 'ArrowRight' || event.code === 'ArrowUp' || event.code === 'ArrowDown')) {
             event.preventDefault(); queueBrowserVirtualKeyEvent(this._clientInputQueue, event, this._input.pointer, false);
         }
@@ -5035,16 +5088,34 @@ export class Netstorm {
         }
     }
 
+    // Wind 뒤 장기 시간 감시와 실제 현재 Chat manager의 일반 제출을 호출한다.
+    _runClientMonitorFrame() {
+        const local = this._clientLocal, clock = this._gameClock;
+        if (!local || !clock) throw new Error('시간 감시의 실제 Client/시계 수명 누락');
+        stepMonitorTime(local.monitorTime(), {
+            wallSeconds: () => clock.wallSeconds(), calendar: () => monitorCalendarText(), handle: () => this._currentClientChatName(),
+            format: () => Array.from(displayTextCodec.encode(this._gameData.pathSpec('monitorFormat')), (byte) => String.fromCharCode(byte)).join(''),
+            submit: (format, line) => {
+                const manager = this._clientChatManager, devices = this._campaignChatDevices(this._campaignProduction, () => this._campaignProduction?.ui);
+                submitTemporaryChatFormat(manager.current(), format, line, 'patch1078', {
+                    memory: (token) => manager.bytes(token),
+                    submit: (token, value) => devices.sendChat(token, Uint8Array.from([...value].map((letter) => letter.charCodeAt(0)).concat(0))),
+                });
+            },
+        });
+    }
+
     // 원본 주 루프 603·604(00439aeb·00439af0): 주변음(먼 천둥·독수리·고래, 120초 주기)과 공유 바람을 매 프레임 갱신한다. 둘은 같은 Game 난수를 소비하므로 게임 정지·메뉴·음향 장치 유무와 무관하게 실행하고(장치가 없으면 소리만 건너뛴다),
     // 번개 섬광(hooks.flash)은 원본 Client::RequestThunderFlash 처럼 창 모드에서도 실제 ThunderProcess(TYPE 55)를 부착해 SidPool·Kernel 수명을 맞춘다. (2026-11-22 WB04-E1234, 2026-11-24 WB04-E1329: ThunderProcess 연결)
     _runAmbientFrame() {
         const random = this._clientRandom?.game, local = this._clientLocal, clock = this._gameClock; if (!random || !local || !clock) return;
-        const state = this._ambientSound ??= { kind: 0, forced: 0 };
-        stepAmbientSound({ get deadline() { return local.activityEnd().value; }, set deadline(value) { local.activityEnd().value = value; }, get kind() { return state.kind; }, set kind(value) { state.kind = value; }, get forced() { return state.forced; } }, random, {
+        // 원본처럼 주변음의 기한·종류·강제를 모두 같은 장기 Client 물리에서 읽고 쓴다.
+        stepAmbientSound(local.ambientSound(), random, {
             wallSeconds: () => clock.wallSeconds(), currentDialog: () => (this._mainMenu?.dialog ? 1 : 0), flash: (brightness) => { this._startThunderFlash(brightness); },
             sound: (name, loop, volume, pan, priority, limit) => { this._clientSoundPlayer?.playByName(name, loop, volume, pan, priority, limit); },
         });
         this._surfaceStorage?.updateAmbientWind(random);
+        this._runClientMonitorFrame(); // 원본은 같은 Wind 직후에 감시 관문을 실행한다.
     }
 
     // 미션 화면(HUD 도킹으로 지도 영역이 왼쪽 85px 줄어든 상태)이 준비된 뒤 이미 열려 있던 안내 창을 같은 지도 영역의 가운데로 다시 놓는다. 튜토리얼 첫 안내 창은 HUD 도킹보다 먼저 열리므로 화면 전체 가운데에 놓였다가 어긋났다.
