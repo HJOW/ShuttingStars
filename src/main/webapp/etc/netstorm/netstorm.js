@@ -139,6 +139,8 @@ import { RawCampaignTutorialOneBindings } from './core/raw-campaign-tutorial-one
 import { tutorialObjectiveKey } from './core/tutorial-objective.js';
 import { TutorialObjectiveGump } from './ui/tutorial-objective-gump.js';
 import { MISSION_RELOAD_COMMAND, dispatchMissionAbort } from './core/mission-guide-input.js';
+import { FinalCampaignEnding, FINAL_ENDING_IMAGE, FINAL_ENDING_MUSIC } from './core/final-campaign-ending.js'; // 11.01 승인 최종 승리 엔딩의 상태·입력·그림이다.
+import { decodeBackgroundGif } from './assets/gif.js'; // 원본 배경 GIF 첫 프레임 해독(엔딩 그림)이다.
 import { resolveMissionBeginName } from './core/mission-name-alias.js';
 import { WORLD_DESTINATION_SELECTED_COMMAND } from './core/raw-user-selection.js';
 import { ClientRandomGlobals } from './core/random.js';
@@ -361,6 +363,10 @@ const SAVED_CAMERA_CODES = new Set([...SAVED_CAMERA_CHARACTERS].map((character) 
 const PAUSE_KEY_CODE = 0x130000;
 const PAUSE_COMMAND = 0x020000cf;
 
+// 엔딩을 끝낼 수 있는 DOM 키 코드와 모듈 입력 이름의 대응이다. (2026-12-18 WB04-E2797)
+const FINAL_ENDING_KEY_CODES = Object.freeze({ Escape: 'escape', Enter: 'enter', NumpadEnter: 'enter', Space: 'space' });
+// 마우스 버튼 번호(왼쪽 0·오른쪽 2)를 모듈 입력 이름으로 바꾼다. 다른 버튼은 null 이다. (2026-12-18 WB04-E2797)
+const finalEndingButton = (button) => (button === 0 ? 'left' : button === 2 ? 'right' : null);
 const PREVENTED_KEYS = new Set([
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'PageUp', 'PageDown', 'Home', 'End',
 ]);
@@ -746,6 +752,8 @@ export class Netstorm {
         this._campaignTutorialObjective = null;
         // 미니맵의 장기 dirty 상태와 색 전역은 Client 수명에 둔다. (2026-11-20 WB04-E1082)
         this._clientMinimapState = null; this._clientMinimapGlobals = null; this._gameMenuButton = null; this._lastCampaignMission = null;
+        // 11.01 최종 승리 엔딩 상태, 엔딩이 건 게임 시계 정지, 종료를 낸 마우스 버튼의 뗌 소비 표시이다. (2026-12-18 WB04-E2797)
+        this._finalEnding = new FinalCampaignEnding(); this._finalEndingPaused = false; this._finalEndingSwallowButton = null;
         // 게임 메뉴(Pause)가 올린 게임 시계 정지·음소거 깊이다. 미션을 떠날 때 되돌린다. (2026-11-20 WB04-E1089)
         this._menuPauseDepth = 0; this._menuMuteDepth = 0;
         // 마지막으로 처리한 프레임의 rAF 시각(ms)이다. 프레임 상한 판단에 쓴다. (2026-11-20 WB04-E1094)
@@ -1475,7 +1483,8 @@ export class Netstorm {
         services.missionOutcome = {
             demo: () => this._clientGuide?.current()?.runtime.gate.demo ?? 0,
             tellBlocked: () => Boolean(this._mainMenu?.dialog),
-            section: (name) => { const script = this._clientGuide?.current()?.script; return script?.section(name) != null && this._openTell(name); },
+            // 성공 안내를 실제로 만든 뒤에만 최종 엔딩을 무장한다(다른 구역의 안내는 해제한다). (2026-12-18 WB04-E2797)
+            section: (name) => { const script = this._clientGuide?.current()?.script, shown = script?.section(name) != null && this._openTell(name); if (shown) this._armFinalEnding(name); return shown; },
             closeTransient: () => this._closeCampaignPopups(),
             onSection: () => { const tutorial = this._clientGuide?.current()?.runtime.tutorial; if (!tutorial) throw new Error('미션 승패 안내의 실제 정지 장치 누락'); tutorial.gate().pauseForDialog(); },
         };
@@ -1767,6 +1776,7 @@ export class Netstorm {
 
     // 현재 World의 Session을 반납하고 같은 미션 연결 대기 관문을 해제한다.
     _releaseCampaignWorld() {
+        this._releaseFinalEnding(); // 재시작·교체·앱 종료도 엔딩 그림·무장과 시계 정지를 반납한다. (2026-12-18 WB04-E2797)
         this._closeModPanel(false);
         this._mods?.end('leave');
         this._campaignWorld?.session().retireRecovery(); // 전체 World 반납도 MOD 종료 사건 뒤 저장 게시 권한을 닫는다.
@@ -1810,6 +1820,12 @@ export class Netstorm {
     _prepareCampaignUserInput() {
         const world = this._campaignWorld, current = this._clientGuide?.current(), clock = this._gameClock;
         if (!world || !current || !clock || !this._gameData || !this._clientInputQueue || this._campaignUserInput || !world.session().localConnectionReady() || this._campaignWorldMissionToken !== current.runtime.saveToken) throw new Error('미션 사용자 입력의 현재 수명 오류');
+        this._createCampaignUserInput(world);
+    }
+
+    // 지정 World의 선택·커서·Tell·카메라 키를 같은 입력 큐에 결속한다. 미션과 Electron 메타 World(E2768)가 같은 결선을 쓴다.
+    _createCampaignUserInput(world) {
+        const clock = this._gameClock;
         const missing = (name) => { throw new Error(`미션 사용자 입력의 실제 ${name} 미연결`); };
         const client = { paused: () => clock.paused(), traceObject: (sid) => {
             if (!this._clientTrace || !this._surfaceStorage || !this._clientGameplay) throw new Error('미션 선택의 실제 객체 진단 수명 누락');
@@ -1910,7 +1926,8 @@ export class Netstorm {
                         project: (x, y) => { const point = this._clientGameplay.camera().snapshot().project(x, y); return [point.x, point.y]; },
                         content: (sid) => production.session.priests().carrier.findContained(sid, 1, 0, 0), range: (type) => production.session.core().types[type].range,
                         screenWidth: () => this._clientPaletteScreen.width } },
-                command: (...args) => this._clientInputQueue.pushCommand(...args), invalidate: (rect) => this._clientRenderer.invalidate(rect, 0), gameMenu: this._campaignGameMenuDevices(production), knowledge: this._campaignKnowledgeDevices(), warnings: this._campaignWarningDevices(production),
+                // 메뉴 인자는 원문 DWORD이며 입력 큐는 부호 있는 32비트이므로 같은 비트로 바꿔 넣는다(상위 비트 표식 인자, 2026-12-18 E2777).
+                command: (command, first, second) => this._clientInputQueue.pushCommand(command, first | 0, second | 0), invalidate: (rect) => this._clientRenderer.invalidate(rect, 0), gameMenu: this._campaignGameMenuDevices(production), knowledge: this._campaignKnowledgeDevices(), warnings: this._campaignWarningDevices(production),
                 // Players ▸ Send Money ▸ Send X 숫자 입력 창의 확정 장치(원본 004c9350)이다. (2026-11-22 WB04-E1168)
                 sendMoney: { confirm: (target, text) => confirmSendMoney(target, text, this._campaignWorld.session().moneyInputHooks()) },
                 // 채팅 도우미 ▸ Format ▸ Edit Back/Front Format 입력 창의 확정 장치(원문 0x4c9600/0x4c9680)이다. (2026-11-22 WB04-E1179)
@@ -2045,8 +2062,8 @@ export class Netstorm {
             context: { allowBattleCompletion: invokeHostExtension(this.platform?.extensions, 'campaign.warning.battleCompletion', () => false), challenge: () => this._surfaceStorage.ownerMode.challenge ? 1 : 0, battle: () => this._surfaceStorage.ownerMode.battle ? 1 : 0,
                 playerName: (owner) => { if (owner > 0 && owner < 9) this._clientPlayers.records().subarray(owner * 180 + 12, owner * 180 + 44); },
                 playerText: (owner) => owner <= 0 || owner >= 9 ? empty : this._clientPlayers.records().subarray(owner * 180 + 12, owner * 180 + 44),
-                challengePlayerName: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerName', meta, owner),
-                challengePlayerText: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerText', meta, owner),
+                challengePlayerName: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerName', meta, owner, this),
+                challengePlayerText: (owner) => invokeHostExtension(this.platform?.extensions, 'campaign.warning.challengePlayerText', meta, owner, this),
                 gameTimeSeconds: () => readGameTimeSeconds(game().battleClockStamp(), () => game().battleClockOrigin().value, () => readClientCrtClock(this, () => Math.trunc(performance.now()))) } };
     }
 
@@ -2138,6 +2155,8 @@ export class Netstorm {
         return {
             chatManagerGlobals: () => self._clientChatManager, coreDataGlobals: () => self._clientCoreData, currentSubscriber: () => self._clientSubscriber.mySubscriber().value >>> 0,
             gameplayGlobals: () => self._clientGameplay, chatRecords: () => self._clientChatRecords, chatWindowGlobals: () => self._clientChatWindows, dotCommandGlobals: () => self._clientDotCommands,
+            // metamap의 Chat 식별은 현재 메타 참가자 40기록을 읽는다. 호스트가 없으면(웹) 빈 표다. (2026-12-18 E2772)
+            metaRecords: () => self.platform.extensions.invoke('client.metaParticipantRecords', () => new Uint8Array(0), self),
             configuration: () => ({ get: (key) => self._gameData.get(key), set: (key, value) => self._gameData.set(key, value) }),
             translate: (text) => self._resources.translate(text), encodeDisplayText: (text) => displayTextCodec.encode(text), decodeDisplayText: (bytes) => displayTextCodec.decode(bytes),
             writeDiagnosticLog: (level, text) => console.info(`Netstorm: ${String(text).trim()}`), nsInfoGlobals: () => self._clientNsInfo,
@@ -2208,7 +2227,7 @@ export class Netstorm {
         bindClientChatRecipients(context, client, surface, nameText);
         const zeroAddress = new Uint8Array(20); // 로컬 fallback의 현재 IPv4 주소 물리다.
         const packet = { ...makeClientChatPacketHooks(this._clientChatManager), currentName: nameBytes, read: (address) => this._readChatGlobal(address),
-            send: (target, bytes) => { if (!this._campaignWorld) throw new Error('일반 Chat 송신의 현재 실제 월드 없음'); this._campaignWorld.session().sendMutableLocalPacket(target, bytes); },
+            send: (target, bytes) => { if (this.platform.extensions.invoke('chat.send', () => false, this, target, bytes)) return; if (!this._campaignWorld) throw new Error('일반 Chat 송신의 현재 실제 월드 없음'); this._campaignWorld.session().sendMutableLocalPacket(target, bytes); },
             log: (level, text) => console.info(`Netstorm: ${String(text).trim()}`), zeroAddress: () => { zeroAddress.fill(0); zeroAddress[0] = 2; }, localReceive: (bytes) => { if (zeroAddress[0] !== 2) throw new Error('Chat 로컬 fallback의 현재 zero 주소 없음'); this._receiveCampaignChat(bytes); } };
         bindClientChatMessage(context, client, surface, nameText, packet); // 이름 getter 는 문자열이고, 패킷의 현재 이름만 NUL 포함 바이트이다.
         const menus = { chatGeometryBackend: () => getUi().chat().chatGeometryBackend(), invokeChatCommand: (callback) => getUi().chat().invokeChatCommand(callback), printChat: (text) => getUi().chat().printChat(text) };
@@ -2228,7 +2247,7 @@ export class Netstorm {
             read: (address) => this._readChatGlobal(address), ignored: (subscriber) => this._clientChatWindows.ignored.includes(subscriber), config: (key) => this._chatOption(key),
             owner: (subscriber) => findClientChatSenderOwner(client, this._surfaceStorage, name(), subscriber), wake: () => {}, sound: (file) => this._clientSoundPlayer?.play(this._clientSoundNames.lookup(file), 0, 0, 0, 0, 0),
             append: (token, text, context) => chat.appendLog(text, context), show: () => chat.open(), log: (level, text) => console.info(`Netstorm: ${String(text).trim()}`),
-            setNewsTime: (stamp) => { this._clientChatWindows.newsTime = stamp >>> 0; }, news: (text) => console.info('Netstorm: 서버 뉴스는 웹에서 표시하지 않습니다.', text),
+            setNewsTime: (stamp) => { this._clientChatWindows.newsTime = stamp >>> 0; }, news: (text) => { if (!this.platform.extensions.invoke('presentation.serverPage', () => false, this, text)) console.info('Netstorm: 서버 뉴스는 웹에서 표시하지 않습니다.', text); },
         });
         this._displayDirty = true;
     }
@@ -2318,6 +2337,8 @@ export class Netstorm {
         if (ALLIANCE_INPUT_COMMANDS.has(code)) { this._dispatchCampaignAlliance(event); return false; }
         if (!WIRED_MENU_COMMANDS.has(code)) { console.warn(`Netstorm: 게임 메뉴 명령 0x${code.toString(16)} 은(는) 아직 연결되지 않아 실행하지 않았습니다.`); return false; }
         // 미션 중단(0x8c): 인자 0 은 ABORT 확인 창, 그 밖은 전투 떠나기 예약이다. 재시작(0x8d)·전투 떠나기(0xc5)는 월드를 반납하므로 true 를 돌려 입력 반복을 끝내게 한다. (2026-11-20 WB04-E1085)
+        // 최종 미션의 성공 확인(MissionAbort,1)은 전투 떠나기보다 먼저 전체 화면 엔딩으로 한 번 소비한다. 입력 반복을 끝내야 하므로 true 다. (2026-12-18 WB04-E2797)
+        if (code === 0x0200008c && this._beginFinalEnding(event)) return true;
         if (code === 0x0200008c) { dispatchMissionAbort(event, this._clientInputQueue, (section) => this._openTell(section)); return false; }
         // 하단 채팅 창 숨김/표시(F3·View 메뉴, 0x02000088)는 이 입력 프레임의 Gump 전달(`gump.input().route`)이 Uber 루트 도킹에서 이미 구분선을 옮긴다. 여기서는 다시 옮기지 않고(두 번 옮기면 되돌아간다) 지도 영역이 바뀌었으므로 다시 그리기만 한다. (2026-11-21 WB04-E1159)
         if (code === 0x02000088) { this._clientRenderer.invalidateAll(); this._displayDirty = true; return false; }
@@ -2512,7 +2533,7 @@ export class Netstorm {
             // 원본 UberGump: 지식 창이 열려 있으면 ESC 는 팝업만 닫는다. (2026-11-20 WB04-E1088)
             else if (cursorCancel && !release && !this._mainMenu?.dialog && this._campaignProduction?.ui?.knowledge()?.isOpen()) { this._campaignProduction.ui.knowledge().close(); this._displayDirty = true; }
             // 원본 ESC: 선택을 먼저 정리하고 조각을 들고 있으면(커서 잠금 0) 취소, 아니면 가로 게임 메뉴막대를 열거나 닫는다. (2026-11-20 WB04-E1084)
-            else if (cursorCancel && !release && !this._mainMenu?.dialog && world.session().cursorDropSettings().lockDepth !== 0) { world.resetSelection(); this._toggleCampaignGameMenu(); }
+            else if (cursorCancel && !release && !this._mainMenu?.dialog && world.session().cursorDropSettings().lockDepth !== 0) { if (!this._surfaceStorage?.ownerMode.challenge) world.resetSelection(); this._toggleCampaignGameMenu(); } // 메타 선택은 메타 포인터가 관리한다. (E2770)
             else if ((code === MISSION_F4 || code === MISSION_F5 || code === MISSION_F6 || selectionKey || productionKey || cursorCancel || code === InputCode.rightButton) && !release && !this._mainMenu?.dialog) {
                 if (code === MISSION_F6 && this.platform.extensions.invoke('input.buildRecordKey', () => false, this, event)) { /* 선택된 호스트만 Ctrl+F6을 소비한다. */ }
                 else {
@@ -3449,7 +3470,7 @@ export class Netstorm {
     // (2026-10-28 WB03-D, 2026-10-30 WB03-J: Blank·지역 인자·본문 스크립트 명령 추가, 2026-10-31 WB03-K: 링크·스크롤바 연결)
     // `briefing` 은 원본 UberGump::TryTell 의 briefing 인자(창을 열 때 단계를 Briefing 으로 두는지)이다. 미션 프레임 관문이 연 안내 창(시작 브리핑·시간 대본 구역)만 참이고 그 밖의 Tell 은 Dialog 단계라,
     // ESC 는 Dialog 단계의 창만 닫는다(_escapeCloseTell). 창을 연 뒤 그 창 객체(`_tellDialog`)와 단계(`_tellBriefing`)를 기억한다. 사용: this._openTell('Credits'); this._openTell('Briefing', { briefing: true }). (2026-11-23 WB04-E1264)
-    _openTell(name, { suppressWindow = false, briefing = false } = {}) {
+    _openTell(name, { suppressWindow = false, briefing = false, serverBody = null } = {}) {
         // Electron의 전체화면은 원문 DirectDraw 진입 대신 호환 장치 미리보기와 같은 확인 섹션을 사용한다.
         const screenTarget = String(name).trim().toLowerCase(), screenMode = this._hostScreenMode();
         if (screenMode && ['directdrawmanager', 'patch1101.windowmode'].includes(screenTarget)) {
@@ -3513,6 +3534,7 @@ export class Netstorm {
             name,
             missionSection: (section) => this._clientGuide?.current()?.script.section(section) ?? null,
             suppressWindow,
+            rawBody: serverBody,
             screen: tellScreen,
             nowSeconds: this._frameSeconds,
             now: () => this._frameSeconds,
@@ -3898,6 +3920,78 @@ export class Netstorm {
         this._lastCampaignMission = { name, demo: 1, mode: 0 }; this._clientGuide.begin(name, 1); return true;
     }
 
+    // 실제로 만든 승패 안내를 이번 미션의 문맥과 함께 엔딩에 알린다. 저장된 완료 값이 아니라 이 수명의 안내만 무장한다. (2026-12-18 WB04-E2797)
+    _armFinalEnding(section) {
+        const current = this._clientGuide?.current(), game = this._clientGameplay;
+        if (!current || !game) return;
+        this._finalEnding.arm({
+            mission: current.script.name, campaign: game.world.missionPost !== 0, demo: current.runtime.gate.demo !== 0,
+            testBattle: current.runtime.mode64 !== 0, editor: game.world.editor !== 0, lan: !game.world.missionPost,
+        }, section);
+    }
+
+    // 게임 데이터의 원본 승리 GIF 첫 프레임을 해독한다. 없으면 던져 무장과 확인 대기를 보존한다. (2026-12-18 WB04-E2797)
+    _loadFinalEndingImage() {
+        const bytes = this._gameData?.files.read(FINAL_ENDING_IMAGE);
+        if (!bytes) throw new Error(`최종 엔딩 그림 누락: ${FINAL_ENDING_IMAGE}`);
+        return decodeBackgroundGif(bytes);
+    }
+
+    // 무장한 성공 확인이면 안내/팝업/HUD 단추를 걷고 게임 시계를 멈춘 채 전체 화면 엔딩과 팡파르를 시작하고 true 다. 화면 표시 방식·옵션은 바꾸지 않는다. (2026-12-18 WB04-E2797)
+    _beginFinalEnding(event) {
+        if (!this._finalEnding.confirm(event.y | 0, () => this._loadFinalEndingImage())) return false;
+        this._cancelLongPress(); this._closeCampaignPopups(); this._mainMenu?.setDialog(null); this._gameMenuButton?.hide();
+        this._gameClock.pushGamePause(); this._finalEndingPaused = true;
+        this._requestFinalEndingMusic();
+        if (this._mainMenu) this._mainMenu.dirty = true; this._displayDirty = true; this._applyCursor();
+        return true;
+    }
+
+    // 현재 장면 음악 감독에 승리 곡을 요청한다. 원본 승리 관문(결과 1)은 요청하는 동안만 열고 이후 결과를 합성하지 않는다. (2026-12-18 WB04-E2797)
+    _requestFinalEndingMusic() {
+        const state = this._clientSceneMusicState, driver = this._sceneMusic;
+        if (!state || !driver) return;
+        const previous = state.resultState; state.resultState = 1;
+        try { driver.request(FINAL_ENDING_MUSIC); } finally { state.resultState = previous; }
+    }
+
+    // 엔딩이 건 시계 정지만 풀고 상태를 반납한다. 반복 호출해도 안전하다. (2026-12-18 WB04-E2797)
+    _releaseFinalEnding() {
+        if (this._finalEndingPaused) { this._gameClock?.popGamePause(); this._finalEndingPaused = false; }
+        this._finalEnding.reset();
+    }
+
+    // 새 누름으로 끝난 엔딩의 뒤처리다. 쌓인 입력을 버리고 미션을 떠나 메인 메뉴로 간다(cpppj LeaveBattle(2)→State3). 완료 진행은 성공 대본이 이미 저장했다. (2026-12-18 WB04-E2797)
+    _closeFinalEnding() {
+        const queue = this._clientInputQueue;
+        // 엔딩 동안 쌓인 사건은 다음 화면이나 미션으로 넘기지 않는다.
+        while (queue && !queue.empty) queue.pop(false);
+        // 팡파르 기한 잠금이 남으면 곧바로 요청하는 메뉴 곡이 무시되므로 풀고 떠난다.
+        if (this._clientSceneMusicState) this._clientSceneMusicState.fanfareEnd = 0;
+        if (this._clientPaletteScreen) this._applyClientScreenPalette(this._clientPaletteScreen.palette());
+        this._leaveCampaignMission();
+        if (this._root && this._resources) this._root.ownerDocument.title = this._resources.translate(MAIN_MENU_WINDOW_TITLE); // State3 처럼 메뉴 제목으로 되돌린다.
+        this._clock?.reset(); this._displayDirty = true;
+    }
+
+    // 모든 게임 입력의 관문이다. 표시 중에는 모두 소비해 true 이며 새 누름만 종료에 쓴다. 비활성일 때는 눌림만 추적해 false 다(확인 입력의 반복/뗌 소비용). (2026-12-18 WB04-E2797)
+    _finalEndingInput(key, pressed, modified = false) {
+        if (!this._finalEnding.active) { if (key) this._finalEnding.input(key, pressed, modified); return false; }
+        if (key && this._finalEnding.input(key, pressed, modified)) this._closeFinalEnding();
+        return true;
+    }
+
+    // 엔딩 한 장만 전체 화면에 그린다. 메뉴 팔레트(gifcloud)를 써 원본 승리 그림 색을 맞추며 월드·HUD·메뉴는 그리지 않는다. (2026-12-18 WB04-E2797)
+    _renderFinalEnding(ctx, layout) {
+        this._ensureSurface();
+        if (!this._displayDirty) return;
+        menuTitleLayer(this._surface.pixels)?.clear();
+        this._finalEnding.fit(this._surface.width, this._surface.height, this._surface.pixels);
+        this._presenter.setPalette(this._resources.palette.rgb);
+        this._presenter.present(ctx, this._surface, layout, true);
+        this._displayDirty = false;
+    }
+
     // 현재 단독 미션을 떠나 메인 메뉴로 돌아간다(원본 `LeaveBattle` 의 단독 미션 경로). Guide 미션을 닫고 HUD·월드·Session을 반납한 뒤 메인 메뉴 표면을 다시 그린다. 떠났으면 true 다. (2026-11-20 WB04-E1085)
     _leaveCampaignMission() {
         if (!this._campaignWorld && !this._clientGuide?.current()) return false;
@@ -4265,6 +4359,7 @@ export class Netstorm {
     // 그 밖은 기본 커서(1)이다. 고른 번호의 커서 자원이 묶음에 없으면 기본 커서로 대신한다. 원본은 매 포인터 갱신마다 이 선택을 다시 한다(NotifyPointer 의 Overlay). (2026-10-31 WB03-L)
     _wantedCursor() {
         const pointer = this._input.pointer;
+        if (this._finalEnding?.active) return CURSOR_NORMAL; // 엔딩 중에는 게임 커서를 바꾸지 않는다. (2026-12-18 WB04-E2797)
         if (this._state !== AppState.MAIN_MENU || !this._mainMenu || !this._resources || !pointer.inside) return CURSOR_NORMAL;
         if (this._campaignDisplayActive() && !this._mainMenu.dialog) return this._resources.cursors[this._campaignCursor] ? this._campaignCursor : CURSOR_NORMAL;
         const number = this._mainMenu.cursorAt(pointer.x, pointer.y);
@@ -4545,10 +4640,13 @@ export class Netstorm {
         if (facts.modal || facts.paused) return facts;
         const world = this._campaignWorld, bounds = this._campaignDisplayActive() && this._campaignUserInput ? world.mapView() : null; // 실제 월드 입력이 사용하는 지도 영역이다.
         if (bounds && bounds.left <= point.x && point.x < bounds.right && bounds.top <= point.y && point.y < bounds.bottom) {
-            facts.surface = 'world'; facts.inputMode = world.inputMode();
+            // Electron 메타 World는 계약 2.4의 meta 표면이다(웹의 metamap은 항상 거짓). (2026-12-18 E2771)
+            facts.surface = this._surfaceStorage?.ownerMode.challenge ? 'meta' : 'world'; facts.inputMode = world.inputMode();
             if (!facts.pieceHeld && !facts.inputMode) {
                 const force = (event.code & InputCode.control) && (world.specialSelection() || world.session().editor()) ? 1 : 0; // 원래 오른쪽 입력의 Ctrl 강제 조건이다.
                 facts.pickedObject = !!world.pick(point.x, point.y, force);
+                // 빈 바다에서 항해 메뉴가 열리는 상태는 호스트의 현재 참가자 조건으로 판정한다.
+                if (facts.surface === 'meta' && !facts.pickedObject) facts.metaSailMenu = Boolean(this.platform.extensions.invoke('input.metaSailMenu', () => false, this));
             }
         }
         return facts;
@@ -4561,6 +4659,9 @@ export class Netstorm {
         if (event.isPrimary === false || this._hostQuitPending || this._hostResetPending) return;
         this._primaryClickPointerId = event.pointerId; // 뒤따르는 click은 브라우저에 따라 isPrimary가 false다.
         this._canvas.focus({ preventScroll: true });
+        // 최종 엔딩의 새 왼쪽/오른쪽 누름은 종료에만 쓰고 뗌까지 소비한다. (2026-12-18 WB04-E2797)
+        if (this._finalEnding.active) { this._updatePointer(event); this._finalEndingSwallowButton = event.button; this._finalEndingInput(finalEndingButton(event.button), true, Boolean(event.altKey || event.ctrlKey || event.metaKey)); return; }
+        this._finalEndingInput(finalEndingButton(event.button), true);
         try { this._canvas.setPointerCapture(event.pointerId); } catch { /* 캡처 실패여도 원래 입력 경로를 유지한다. */ }
         this._updatePointer(event); this._clientInputPoll.recordMouseDown(event.button); this._retryAudioOnGesture();
         const input = browserMouseEvent(event, this._input.pointer, false); // 물리 사건의 원래 DWORD와 signed 좌표다.
@@ -4579,6 +4680,7 @@ export class Netstorm {
     _onPointerMove(event) {
         if (event.isPrimary === false) return;
         this._updatePointer(event);
+        if (this._finalEnding.active) return; // 엔딩 중 이동은 메뉴·월드로 넘기지 않는다. (2026-12-18 WB04-E2797)
         if (event.isTrusted !== false) {
             this._validateLongPress();
             this._emitLongPress(this._longPress.tick(this._longPressWallSeconds(event)));
@@ -4592,6 +4694,9 @@ export class Netstorm {
     _onPointerUp(event) {
         if (event.isPrimary === false) return;
         this._updatePointer(event); this._input.pointer.buttons = event.buttons ?? 0;
+        // 엔딩 중이거나 엔딩을 끝낸 그 버튼의 뗌은 소비한다. (2026-12-18 WB04-E2797)
+        if (this._finalEndingInput(finalEndingButton(event.button), false)) return;
+        if (this._finalEndingSwallowButton === event.button) { this._finalEndingSwallowButton = null; return; }
         const input = browserMouseEvent(event, this._input.pointer, true); // 현재 뗌 좌표와 수정 키다.
         if (event.isTrusted === false) { if (input) this._dispatchBrowserMouse(input); return; } // 합성 뗌도 물리 누름의 소비 상태를 거치지 않는다.
         if (event.button === 0 && input) {
@@ -4645,6 +4750,9 @@ export class Netstorm {
         if (event.altKey && ['Enter', 'NumpadEnter'].includes(event.code) && this._hostScreenMode()) { event.preventDefault(); if (!event.repeat && !event.isComposing && !this._clientComposing) void this._changeHostScreenMode({ op: 'toggle' }); return; }
         // 원문 F12는 모달보다 먼저 현재 전체화면의 소프트웨어 커서 비트64만 바꾼다. 웹/창 모드는 기존 키 처리다.
         if (event.code === 'F12' && this._hostScreenMode()?.fullScreen) { event.preventDefault(); if (!event.repeat && !event.isComposing && !this._clientComposing) void this._changeHostScreenMode({ op: 'cursor' }); return; }
+        // 최종 엔딩은 새 Esc/Enter/Space 만 종료에 쓰고 다른 키는 모두 소비한다. Alt/Ctrl/Meta 조합은 브라우저·창 동작을 막지 않는다. (2026-12-18 WB04-E2797)
+        const endingKey = FINAL_ENDING_KEY_CODES[event.code] ?? null, endingModified = Boolean(event.altKey || event.ctrlKey || event.metaKey);
+        if (this._finalEndingInput(event.repeat ? null : endingKey, true, endingModified)) { if (!endingModified && (endingKey || PREVENTED_KEYS.has(event.code))) event.preventDefault(); return; }
         this._clientInputPoll.recordKeyDown(event.code, this._input.keys.has(event.code) || event.repeat);
         this._input.keys.add(event.code);
         // 시작 title 그림 중에는 아무 키나 누르면 남은 그림을 건너뛴다(자동 반복은 무시). (2026-11-22 WB04-E1184)
@@ -4709,6 +4817,7 @@ export class Netstorm {
 
     // 마우스 휠을 열린 대화상자(도움말 창, 스크롤바가 있는 Tell 창)에 넘긴다. 처리했으면 페이지가 따라 스크롤되지 않게 막는다. (2026-10-30 WB03-G, 2026-10-31 WB03-K: Tell 창 추가)
     _onWheel(event) {
+        if (this._finalEnding.active) { event.preventDefault(); return; }
         const dialog = this._mainMenu?.dialog;
         if (this._state !== AppState.MAIN_MENU || !dialog || typeof dialog.wheel !== 'function') return;
         event.preventDefault();
@@ -4730,6 +4839,7 @@ export class Netstorm {
     // 붙여넣기 사건을 활성 입력창(채팅 입력줄·Send X 숫자 창)의 확정 문자로 바꿔 입력 큐에 올린다. 한 줄 입력이므로 줄바꿈은 공백으로 바꾸고 원본 입력줄 한도(128)로 자른다. 입력창이 없으면 기본 동작에 맡긴다.
     // 입력줄의 길이·금지 문자 규칙은 문자 입력 경로가 그대로 적용한다. (2026-11-22 WB04-E1175)
     _onPaste(event) {
+        if (this._finalEnding.active) return;
         if (this._clientNativeInputEnabled || !(this._campaignInputDialogOpen() || this._campaignChatInputActive())) return;
         this._cancelLongPress();
         const text = String(event.clipboardData?.getData('text/plain') ?? '').replace(/[\r\n\t]+/gu, ' ').slice(0, 128);
@@ -4743,6 +4853,7 @@ export class Netstorm {
     _onKeyUp(event) {
         this._cancelLongPress();
         this._input.keys.delete(event.code);
+        if (this._finalEndingInput(FINAL_ENDING_KEY_CODES[event.code] ?? null, false)) return; // 엔딩 중 뗌은 게임으로 넘기지 않는다. (2026-12-18 WB04-E2797)
         if (event.target === this._clientImeElement && this._clientImePending?.text === event.key) this._clientImePending = null;
         if (!this._clientNativeInputEnabled && this._campaignInputDialogOpen()) { this._queueCampaignDialogKey(event, true); return; }
         if (!this._clientNativeInputEnabled && this._campaignChatInputActive() && this._isChatTextKey(event)) { this._queueCampaignDialogKey(event, true); return; }
@@ -4751,7 +4862,7 @@ export class Netstorm {
     }
 
     // 원본 입력을 사용하는 동안 조합 키를 일반 문자·가상 키 경로에서 제외한다.
-    _onCompositionStart() { this._cancelLongPress(); if (this._clientNativeInputEnabled) { this._clientComposing = true; this._clientImePending = null; } }
+    _onCompositionStart() { if (this._finalEnding.active) return; this._cancelLongPress(); if (this._clientNativeInputEnabled) { this._clientComposing = true; this._clientImePending = null; } }
 
     // 같은 입력의 후속 beforeinput만 한 이벤트 턴 동안 중복 검사한다.
     _markClientImePending(text) {
@@ -4772,6 +4883,7 @@ export class Netstorm {
 
     // 확정된 조합 본문만 큐에 넣고 같은 후속 입력을 중복하지 않는다.
     _onCompositionEnd(event) {
+        if (this._finalEnding.active) { this._clientComposing = false; return; }
         if (!this._clientComposing) return;
         this._clientComposing = false;
         if (!this._clientNativeInputEnabled || !event?.data) return;
@@ -4780,6 +4892,7 @@ export class Netstorm {
 
     // 키다운 없이 삽입된 텍스트를 받고 이미 큐에 넣은 동일 입력은 건너뛴다.
     _onClientBeforeInput(event) {
+        if (this._finalEnding.active) { event.preventDefault(); return; }
         if (!this._clientNativeInputEnabled || this._clientComposing || event.isComposing || !event.data || !['insertText', 'insertReplacementText'].includes(event.inputType)) return;
         event.preventDefault();
         if (this._clientImePending?.text === event.data) { this._clientImePending = null; return; }
@@ -4789,6 +4902,7 @@ export class Netstorm {
     // 포커스를 잃거나 탭이 숨겨질 때 눌린 키·버튼이 남지 않도록 입력 상태를 비우고, 메뉴 누름을 실행 없이 취소한다.
     _clearInput() {
         this._cancelLongPress();
+        this._finalEnding.releaseAll(); // 포커스를 잃으면 뗌이 오지 않는다. (2026-12-18 WB04-E2797)
         this._clientComposing = false; this._clientImePending = null;
         this._input.keys.clear();
         this._input.pointer.buttons = 0;
@@ -4908,6 +5022,8 @@ export class Netstorm {
         if (!this._canvas) return;
         // 대기 동안 Native 프레임/입력/Guide/Kernel/RNG는 진행하지 않고 DOM과 실제 시간 감시는 계속한다.
         if (this._hostQuitPending || this._hostResetPending || this._mods?.pending) { this._startFrameLoop(); return; }
+        // 최종 엔딩 동안에는 입력/Guide/Kernel/난수와 게임 프레임을 진행하지 않고 그림만 유지한다. (2026-12-18 WB04-E2797)
+        if (this._finalEnding.active) { this._render(now); this._startFrameLoop(); return; }
         // 이미 캡처한 프레임의 Poll은 다시 호출하지 않는다. 완료 꼬리는 새 시계 캡처 없이 이어간다.
         if (this._stateFrame) {
             const frame = this._stateFrame;
@@ -5003,8 +5119,10 @@ export class Netstorm {
             }
         }
         // State7에서 생성한 HUD의 실제 Session/Form 도킹은 FinishMissionWorldLoad 위치에서 수행한다. Guide의 기술 추가보다 패널 Form(SID 순서)이 먼저다. (E1305·E1383)
-        if (this._campaignDisplayActive() && !this._campaignProduction?.maintenance) this._prepareCampaignProduction();
-        if (this._campaignDisplayActive() && !this._campaignProduction.worldBound) this._prepareCampaignProductionUi();
+        // Electron 메타 World(metamap)는 Guide 미션이 없어 생산 유지·입력 패널을 연결하지 않는다. 웹의 metamap은 항상 거짓이다. (2026-12-18 E2768)
+        const mission = this._campaignDisplayActive() && !this._surfaceStorage?.ownerMode.challenge;
+        if (mission && !this._campaignProduction?.maintenance) this._prepareCampaignProduction();
+        if (mission && !this._campaignProduction.worldBound) this._prepareCampaignProductionUi();
     }
 
     // slot4 메타 대기 뒤의 World 패킷·Guide·입력·Kernel 꼬리다. 같은 프레임의 Poll/소리/메타 수신을 반복하지 않는다.
@@ -5029,6 +5147,8 @@ export class Netstorm {
 
     // 실제 입력의 비동기 MOD/OS 준비 뒤쪽이다. Capture·State Poll·Guide·입력을 다시 실행하지 않는다.
     _onFrameAfterInput(now) {
+        // 이번 프레임의 입력이 엔딩을 열었으면 Kernel·월드 그리기 꼬리를 실행하지 않는다. (2026-12-18 WB04-E2797)
+        if (this._finalEnding.active) { this._render(now); this._startFrameLoop(); return; }
         if (this._state === AppState.MAIN_MENU) {
             // 원본 UserInput 은 매 프레임 마우스 위치를 폴링해 Gump 에 알린다. 그래서 포인터가 멈춰 있어도 그 아래에 새로 열린 펼침 메뉴 행이 바로 강조된다
             // (cpppj 오라클 help-popup/options-popup 관측). 브라우저는 포인터가 움직일 때만 사건을 주므로 마지막 포인터 위치를 매 프레임 다시 알린다. (2026-11-07 WB02-H)
@@ -5052,14 +5172,16 @@ export class Netstorm {
         this._runAmbientFrame();
         // 원본 주 루프는 주변음·바람 뒤에 RunClientBridgeDecay(00422bc0)와 SceneFrame(469f60: 미션 장면 음악의 곡 기한을 확인해 다음 원소 곡으로 넘김)을 이 순서로 하고, 그 뒤에 미니맵 갱신·Gump 정리·Kernel 이 온다.
         // 장면 음악이 곡을 고를 때 쓰는 Game 난수는 주변음·바람과 같은 줄이라 이 순서가 난수열을 정한다. 이전에는 장면 음악을 입력보다 앞에서 했고 다리 붕괴는 Kernel 준비 안에 있었다. (2026-11-23 WB04-E1266, 장면 음악 연결 2026-11-20 WB04-E1119)
-        if (this._campaignDisplayActive()) this._campaignWorld.runBridgeDecay();
+        if (this._campaignDisplayActive() && !this._surfaceStorage?.ownerMode.challenge) this._campaignWorld.runBridgeDecay(); // 메타 World에는 전투 다리 붕괴가 없다(E2768).
         else if (this._state === AppState.MAIN_MENU && !this._campaignWorld) runNetstormMenuBridgeDecay(this);
         this._sceneMusic?.frame();
         // 원본 Kernel 단계에서 같은 현재 World를 준비하고 단일 Client Kernel을 실행한다.
         // 원본 메인 루프는 Gump Idle(464170) 앞에서 죽은 Gump 정리(004662b0 cleanupGumps)를 매 프레임 한 번 실행한다. 이 정리가 없으면 만료된 안내(Game Time 등)가 Kill 큐에만 쌓이고 등록표에서 빠지지 않아
         // 개수가 999 한도에 닿으면 "Gump 원본 개수 한도 초과" 로 게임이 멈춘다. (2026-11-21 WB04-E1134, 몽키 시험의 Vicious 3분 진행에서 발견)
         // 미니맵 갱신(원본 RefreshMinimap 481320)은 Gump 정리·Idle·Kernel 앞이다(이전에는 Kernel 뒤라 한 프레임 앞선 모습을 그렸다). (2026-11-23 WB04-E1266)
-        if (this._campaignDisplayActive()) { this._runCampaignProductionFrame(); this._campaignProduction?.hud?.refresh(); this._clientGump.lifetime().cleanup(); this._clientGump.idle(); this._runCampaignKernelFrame(); }
+        // Electron 메타 World는 원본 439b13~처럼 Gump 정리·Idle 뒤 같은 Client Kernel만 돌린다. Session AI 준비·전투 자원은 게임 World에만 적용한다. 웹의 metamap은 항상 거짓이다. (2026-12-18 E2768)
+        if (this._campaignDisplayActive() && this._surfaceStorage?.ownerMode.challenge) { this._clientGump.lifetime().cleanup(); this._clientGump.idle(); this._clientKernel.runFrame(); this._campaignWorld.finishKernelFrame(); }
+        else if (this._campaignDisplayActive()) { this._runCampaignProductionFrame(); this._campaignProduction?.hud?.refresh(); this._clientGump.lifetime().cleanup(); this._clientGump.idle(); this._runCampaignKernelFrame(); }
         // 로그인 중에도 원본 자원 프레임의 기한 예약을 실행한다. 활성 월드는 위 Kernel 프레임에서 이미 호출했다. (WB04-E1313)
         else if (this._state === AppState.MAIN_MENU && this._campaignWorld && !this._campaignWorld.session().connectionCallbackActive()) {
             this.platform.extensions.invoke('battle.idleWaiting', () => false, this); this._campaignWorld.runBattleResources();
@@ -5081,7 +5203,8 @@ export class Netstorm {
         if (!this._clientGameplay?.player?.playerKnown) return;
         const storage = this._surfaceStorage, kernel = this._clientKernel, screen = this._clientPaletteScreen, clock = this._gameClock;
         if (!storage || !kernel || !screen || !clock) throw new Error('번개 기술 부모의 실제 표면 저장소·커널·팔레트·시계 없음');
-        if (storage.ownerMode.challenge) throw new Error('번개 메타맵 00479650 의 실제 기록 조회 미복원');
+        // cpppj도 메타맵 기록 조회(00479650)를 복원하지 않아 예외를 낸다. 표시 전용 효과라 Electron 메타에서는 상태·난수 변화 없이 건너뛴다(웹의 metamap은 항상 거짓). (2026-12-18 E2774)
+        if (storage.ownerMode.challenge) { if (!this._metaThunderNoted) { this._metaThunderNoted = true; console.info('Netstorm: 메타맵 번개 표시 00479650 은 원본 클론에도 미복원이라 건너뜁니다.'); } return; }
         const players = this._clientCoreData.players;
         const at = (this._clientGameplay.player.battleOwner >>> 0) * 180 + 0x9c;
         if (at < 0 || at + 4 > players.length) throw new RangeError('번개 현재 Player 기술 DWORD 범위');
@@ -5181,6 +5304,7 @@ export class Netstorm {
         const layout = this._layout;
         if (!ctx || !layout?.visible) return;
         const { logicalWidth: width, logicalHeight: height, drawScaleX, drawScaleY } = layout;
+        if (this._finalEnding.active) { this._renderFinalEnding(ctx, layout); return; } // 종료 전에는 월드·메뉴를 노출하지 않는다. (2026-12-18 WB04-E2797)
         if (this._campaignDisplayActive() && this._mainMenu && this._surface) {
             // 기존 Tell 창은 별도 Gump 이식 전까지 실제 월드 위에 합성한다. 창이 있거나 바뀌면 이전 픽셀을 전체 복구한다.
             const dialog = this._mainMenu.dialog;
