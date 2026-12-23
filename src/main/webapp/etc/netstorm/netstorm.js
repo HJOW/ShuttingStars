@@ -124,13 +124,14 @@ import { idleMainMenuActivity } from './core/main-menu-activity.js';
 import { frameDue, frameQualityChoices, normalizeFrameQuality, parseFrameQualityTarget, isLegacyFrameRateTarget } from './core/frame-rate-option.js';
 import { dispatchScreenshotKey, encodeScreenshotGif, screenshotFileName, screenshotPrimaryPalette } from './core/screenshot-gif.js';
 import { languageChoices, languageOfChoice, parseLanguageTarget, savedLanguage, originalLanguageNumber } from './platform/language-choice.js';
-import { difficultyChoices, parseDifficultyTarget } from './core/difficulty-option.js';
+import { availableDifficulty, difficultyChoices, readDifficultyUnlocks, parseDifficultyTarget, recordDifficultyMissionResult } from './core/difficulty-option.js';
 import { SKIRMISH_MISSION_NAME, applySkirmishAction, buildSkirmishLaunch, buildSkirmishScreen, createSkirmishFileSource, isSkirmishMissionName, loadSkirmishSettings, makeSkirmishEmptyWorldFort, makeSkirmishWorldPlan, parseSkirmishTarget, saveSkirmishSettings } from './core/skirmish-setup.js';
 
 // 12차 스커미시의 시작 섬 fort 자료 묶음 이름이다(prepare-assets 의 'skirmish'). 시작할 때만 받는다. (2026-11-20 WB04-E1105)
 const SKIRMISH_BUNDLE = 'skirmish';
 import { dispatchViewKeyInput } from './core/view-key-input.js';
 import { GameMenuButton } from './ui/game-menu-button.js';
+import { RotateButton } from './ui/rotate-button.js';
 import { CHAT_RECORD_BYTES, RawChatChannels } from './core/raw-chat-channels.js';
 import { resetClientClockSynchronization } from './core/client-state-storage-cleanup.js';
 import { resetStateBridgeDecayScan } from './core/raw-state-bridge-reset.js';
@@ -751,7 +752,7 @@ export class Netstorm {
         // 현재 Client 루트에 소유한 추가 튜토리얼 안내다. State 정리와 루트 반납 전에 자기 노드만 지운다.
         this._campaignTutorialObjective = null;
         // 미니맵의 장기 dirty 상태와 색 전역은 Client 수명에 둔다. (2026-11-20 WB04-E1082)
-        this._clientMinimapState = null; this._clientMinimapGlobals = null; this._gameMenuButton = null; this._lastCampaignMission = null;
+        this._clientMinimapState = null; this._clientMinimapGlobals = null; this._gameMenuButton = null; this._rotateButton = null; this._lastCampaignMission = null;
         // 11.01 최종 승리 엔딩 상태, 엔딩이 건 게임 시계 정지, 종료를 낸 마우스 버튼의 뗌 소비 표시이다. (2026-12-18 WB04-E2797)
         this._finalEnding = new FinalCampaignEnding(); this._finalEndingPaused = false; this._finalEndingSwallowButton = null;
         // 게임 메뉴(Pause)가 올린 게임 시계 정지·음소거 깊이다. 미션을 떠날 때 되돌린다. (2026-11-20 WB04-E1089)
@@ -1484,7 +1485,7 @@ export class Netstorm {
             demo: () => this._clientGuide?.current()?.runtime.gate.demo ?? 0,
             tellBlocked: () => Boolean(this._mainMenu?.dialog),
             // 성공 안내를 실제로 만든 뒤에만 최종 엔딩을 무장한다(다른 구역의 안내는 해제한다). (2026-12-18 WB04-E2797)
-            section: (name) => { const script = this._clientGuide?.current()?.script, shown = script?.section(name) != null && this._openTell(name); if (shown) this._armFinalEnding(name); return shown; },
+            section: (name) => { const script = this._clientGuide?.current()?.script, shown = script?.section(name) != null && this._openTell(name); if (shown) { this._armFinalEnding(name); this._recordDifficultyMissionResult(name); } return shown; },
             closeTransient: () => this._closeCampaignPopups(),
             onSection: () => { const tutorial = this._clientGuide?.current()?.runtime.tutorial; if (!tutorial) throw new Error('미션 승패 안내의 실제 정지 장치 누락'); tutorial.gate().pauseForDialog(); },
         };
@@ -1797,7 +1798,7 @@ export class Netstorm {
         if (this._clientLocal) resetClientClockSynchronization(this._clientLocal);
         // 원본 State 월드 정리는 0059a8ac(건물 숨김, F2·View 메뉴)을 0 으로 되돌린다. 되돌리지 않으면 미션에서 켠 건물 숨김이 다음 미션에도 남아 처음부터 건물이 숨겨졌다. (2026-11-22 WB04-E1230)
         if (this._clientGameplay) this._clientGameplay.hideBuildings().value = 0;
-        this._gameMenuButton?.destroy(); this._gameMenuButton = null; this._releaseCampaignPause();
+        this._gameMenuButton?.destroy(); this._gameMenuButton = null; this._rotateButton?.destroy(); this._rotateButton = null; this._releaseCampaignPause();
         this._campaignProduction?.knowledge?.dispose(); this._campaignProduction?.ui?.close(); this._campaignProduction?.hud?.close(); this._clientGump?.releaseFormHost(); this._campaignWorld?.dispose(); this._campaignWorld = null; this._campaignWorldMissionToken = 0; this._campaignUserInput = null; this._campaignProduction = null; this._campaignCursor = CURSOR_NORMAL;
     }
 
@@ -1959,6 +1960,7 @@ export class Netstorm {
             createMinimap: () => minimap.create(),
             createProduction: () => {
                 // 재생성에서는 이미 삭제된 옛 자식의 호스트 장치를 반납하고 현재 생산 UI 별칭을 새 실제 조립물로 바꾼다.
+                this._clientProductionGlobals.stockEnabled = this._gameData.readInt('useProductTimers', 1).value >>> 0; // 원문 Prepare처럼 첫 항목 부착 전에 현재 설정의 재고 표시를 읽는다. (2026-12-22 WB EL-9-76)
                 production.knowledge?.dispose(); production.knowledge = null; ui?.close(); ui = createClientProductionAssembly(root, context, this._gameAssets, this._resources.fonts, screen, this._clientColorSort, this._clientProductionGlobals, production.panel, devices);
                 const token = ui.construct(); production.ui = ui;
                 if (production.worldBound) ui.bindWorld(production.session); // 같은 살아 있는 World의 메뉴 장치만 다시 대여하며 새 World/Ready를 만들지 않는다.
@@ -1982,12 +1984,35 @@ export class Netstorm {
         const world = this._campaignWorld, session = world?.session(), screen = this._clientPaletteScreen;
         if (!production?.ui || !production.hud || !session || production.session !== session || production.worldBound) throw new Error('생산 HUD의 실제 World 도킹 수명 오류');
         const ui = production.ui; ui.bindWorld(session); production.hud.dockForWorld();
-        ui.finishInstall(); production.minimap.setPalette(screen.colors()); production.minimap.bindWorld(session.core()); production.worldBound = true;
+        ui.finishInstall({ attachGrids: !this.platform.extensions.has('production.deferGridAttach') }); production.minimap.setPalette(screen.colors()); production.minimap.bindWorld(session.core()); production.worldBound = true;
         // 웹 전용: 화면 우측 상단 버튼으로도 ESC 와 같은 게임 메뉴막대를 열고 닫는다. 버튼은 Canvas 위 DOM 요소라 열린 메뉴막대보다 항상 앞에 있다. (2026-11-20 WB04-E1084)
         this._gameMenuButton?.destroy();
         this._gameMenuButton = new GameMenuButton(this._root, { label: this.texts.gameMenuButton, title: this.texts.gameMenuButtonTitle, fontFamily: this._gameData?.language === 'japanese' ? `"${JAPANESE_FONT_FAMILY}", sans-serif` : undefined, onClick: () => { this._toggleCampaignGameMenu(); this._canvas?.focus(); } });
         this._gameMenuButton.layout(this._layout); this._gameMenuButton.show();
+        // 웹 전용: 우클릭이 어려운 터치 화면용 회전 버튼이다. 다리·회전 가능한 유닛을 집은 동안에만 우측 하단에 보인다. (2026-12-22 E2933)
+        this._rotateButton?.destroy();
+        this._rotateButton = new RotateButton(this._root, { language: this._gameData?.language ?? this.options.language, fontFamily: this._gameData?.language === 'japanese' ? `"${JAPANESE_FONT_FAMILY}", sans-serif` : undefined, onClick: () => { this._rotateHeldPiece(); this._canvas?.focus(); } });
+        this._rotateButton.layout(this._layout);
         return ui;
+    }
+
+    // 지금 회전 버튼을 보여도 되는지 판정한다. 대화창·모드 창·숫자 입력창·엔딩이 화면을 가진 동안에는 보이지 않는다. (2026-12-22 E2933)
+    _heldPieceRotatable() {
+        if (!this._campaignDisplayActive() || this._mainMenu?.dialog || this._modPanel || this._finalEndingPaused || this._campaignInputDialogOpen()) return false;
+        return this._campaignWorld.session().heldPieceRotates();
+    }
+
+    // 회전 버튼의 표시 여부를 현재 커서 상태에 맞춘다. 배치하거나 취소하면 다음 프레임에 사라진다. (2026-12-22 E2933)
+    _updateRotateButton() {
+        this._rotateButton?.setVisible(this._heldPieceRotatable());
+    }
+
+    // 회전 버튼 한 번에 집은 대상을 마우스 우클릭과 같은 방향(회전 방향 설정 rotmode 반영)으로 한 번 돌린다. (2026-12-22 E2933)
+    _rotateHeldPiece() {
+        if (!this._heldPieceRotatable()) return;
+        const world = this._campaignWorld;
+        world.session().cursor().rotate(world.cursorRotationMode() ? -2 : 2);
+        this._displayDirty = true;
     }
 
     // ESC 게임 메뉴막대가 읽는 현재 게임 조회 장치다(원본 `CurrentGameMenuHooks`·`RawCampaignSession::BindGameMenus` 대응). 값은 모두 호출 시점에 다시 읽는다. (2026-11-20 WB04-E1084)
@@ -2008,7 +2033,7 @@ export class Netstorm {
             },
             demo: () => Boolean(this._clientGuide?.current()?.runtime.gate.demo),
             // 웹 출력은 기본만 허용하고 향상은 실제 비활성 행으로 제공한다.
-            frameQualities: () => frameQualityChoices(), languages: () => languageChoices(this.options.language), difficulties: () => this._campaignWorld ? [] : difficultyChoices(this._settings?.get('difficulty')),
+            frameQualities: () => frameQualityChoices(), languages: () => languageChoices(this.options.language), difficulties: () => this._campaignWorld ? [] : difficultyChoices(this._settings?.get('difficulty'), readDifficultyUnlocks((key) => this._settings?.get(key)), this.options.language),
             // 모드 관리는 웹 추가 기능이며 비교용 고정 오라클에는 제공하지 않는다.
             modMenuLabel: this.options.fixedFrameMs > 0 || this.options.originalComparison ? undefined : () => modPanelTexts(this._gameData?.language ?? this.options.language).menu,
             player: (owner) => this._clientPlayers.records().subarray(owner * 180, owner * 180 + 180),
@@ -2500,6 +2525,13 @@ export class Netstorm {
             }
             // 선택 키: P/R(사제)·N(다음 운반체)·H(집으로 점프, 원본 도움말 "F4 or H Jump to your Home Temple"). H 가 빠져 있어 F4 만 집으로 점프했다. (2026-11-21 WB04-E1146)
             // 객체 가상 6c 로 가는 명령: 신전 세 명령·시나리오 객체 다섯 명령(MakeMine·InflictDamage·DestroyPiece·TurnToObelisk·Meltdown)·DetonateBomb. 큐에서 소비하지 못하면 이후 입력이 막힌다. (2026-11-21 WB04-E1150)
+            // 원본 UberGump 2006행(4d8c60): 현재 모달 창이 열려 있으면 하위 Gump 가 0 을 돌려줘도 세계 입력 꼬리(클릭·선택 키·생산 키)를 막고, 입력 글자도 미구현 사건으로 큐 머리에 쌓이지 않는다. 명령 사건과 ESC 는 기존 분배기에 남긴다.
+            // (2026-12-22 WB EL-9-08: 기존 Fort 시작 때 Multiplayer Options 모달 위로 입력한 글자가 사제·다음 유닛 선택과 미구현 입력 대기로 새던 차이 수정)
+            if (!(next.code & InputCode.command) && code !== 0x1b && gump.lifetimeState?.().currentDialog) {
+                const modal = queue.pop(false);
+                if (!tutorial?.event(modal) && !gump.input().route(modal.code, modal.x, modal.y) && !release && (code === InputCode.leftButton || code === InputCode.rightButton) && !this._mainMenu?.dialog) this._closeCampaignPopups();
+                this._displayDirty = true; continue;
+            }
             const rotationKey = code === 0x43 || code === 0x63;
             // 카메라 키: TAB(9)·U(0x55/0x75)·저장 화면 위치 숫자/기호. 수정키는 `next.code` 의 높은 비트이며 `code` 에는 없다. (2026-11-21 WB04-E1154)
             const cameraKey = code === 9 || code === 0x55 || code === 0x75 || SAVED_CAMERA_CODES.has(code);
@@ -2871,6 +2903,8 @@ export class Netstorm {
                     options: { ...this._settings.snapshot(), ...this._progress.snapshot() },
                     onChange: (key, value) => this._onConfigWrite(key, value),
                     skirmish: this.options.skirmish,
+                    // 원본 화면 비교 모드는 원본 도움말·팁 그대로, 그 밖은 NetstormHQ 안내를 지운 11.01 내용이다(2026-12-23 E2989, WB-HQ-1).
+                    retiredSiteText: !this.options.originalComparison,
                 });
                 this._assetLoader = loader;
                 this._buttonSoundBytes = files.get(MENU_ASSET_PATHS.buttonSound) ?? null;
@@ -3517,14 +3551,14 @@ export class Netstorm {
         if (languageChoice !== null) return this._chooseLanguage(languageChoice);
         // 난이도 선택은 메인 메뉴에서만 저장한다. 미션 중의 오래된 메뉴/직접 Tell도 같은 관문에서 막는다.
         const difficulty = parseDifficultyTarget(name);
-        if (difficulty !== null) { if (!this._campaignWorld && !this._clientGuide?.current()) this._settings?.set('difficulty', difficulty); this._displayDirty = true; return true; }
+        if (difficulty !== null) { if (!this._campaignWorld && !this._clientGuide?.current()) this._settings?.set('difficulty', availableDifficulty(difficulty, readDifficultyUnlocks((key) => this._settings?.get(key)))); this._displayDirty = true; return true; }
         // 스커미시 설정 변경(`Patch1101.SkirmishSet(...)`)은 창 없이 설정에 쓰고 알맞은 화면을 다시 연다. 시작(`Patch1101.SkirmishStart`)은 창 없이 미션 시작으로 간다(cpppj UberGump TryTell). (2026-11-20 WB04-E1102)
         const skirmish = parseSkirmishTarget(name);
         if (skirmish.kind === 'set' || skirmish.kind === 'start') {
             const settings = this._loadSkirmishSettings();
             // 시작하지 못했으면(월드 생성 미연결·후보 부족) 단추가 닫은 설정 첫 화면을 다시 열어 사용자가 화면 밖으로 떨어지지 않게 한다. (2026-11-20 WB04-E1102)
             if (skirmish.kind === 'start') { if (this._startSkirmish(settings)) return true; this._openTell('Patch1101.Skirmish'); return false; }
-            const next = applySkirmishAction(settings, skirmish.args); this._storeSkirmishSettings(settings);
+            const next = applySkirmishAction(settings, skirmish.args, readDifficultyUnlocks((key) => this._settings?.get(key))); this._storeSkirmishSettings(settings);
             return this._openTell(next, { suppressWindow, briefing });
         }
         // 미션 중에는 안내 창이 왼쪽 HUD 를 뺀 지도 영역의 가운데에 놓인다(원본 스크린샷의 Briefing·Success 창). 메인 메뉴에서는 화면 전체이다. (2026-11-21 WB04-E1130)
@@ -3638,7 +3672,7 @@ export class Netstorm {
     _skirmishScreenBody(target) {
         const parsed = parseSkirmishTarget(target);
         if (!['main', 'count', 'ai', 'bans'].includes(parsed.kind) || !this._gameData || !this._resources) return null;
-        return buildSkirmishScreen(parsed, this._loadSkirmishSettings(), originalLanguageNumber(this._gameData.productLanguage), (text) => this._resources.translate(text));
+        return buildSkirmishScreen(parsed, this._loadSkirmishSettings(), originalLanguageNumber(this._gameData.productLanguage), (text) => this._resources.translate(text), readDifficultyUnlocks((key) => this._settings?.get(key)));
     }
 
     // 12차 스커미시: 설정으로 게임을 시작한다. 시작 함수(options.startSkirmish)가 있으면 그것을 부르고(검사용), 없으면 무작위 시작 자료를 만들어 시작 섬 fort 묶음을 받은 뒤 생성 미션을 시작한다(비동기).
@@ -3934,6 +3968,15 @@ export class Netstorm {
         }, section);
     }
 
+    // 현재 공식 미션의 실제 결과 창이 생성된 뒤에만 영구 해금을 저장한다. 자연 플레이 검증과 별개의 결과 소비자다.
+    _recordDifficultyMissionResult(section) {
+        const current = this._clientGuide?.current(), game = this._clientGameplay; // 같은 현재 Script/Runtime/World 수명이다.
+        if (!current || !game || !this._mainMenu?.dialog) return false;
+        const runtime = current.runtime, script = current.script; // 미션 생성 때 캡처한 난이도를 계속 사용한다.
+        const official = Boolean(runtime && typeof script.fileSource === 'function' && !script.fileSource() && game.world.missionPost && !runtime.gate.demo && !runtime.mode64 && !game.world.editor && !isSkirmishMissionName(script.name)); // 사용자 작업본·스커미시·LAN·데모·편집은 제외한다.
+        return recordDifficultyMissionResult(this._settings, { mission: script.name, startingDifficulty: runtime?.difficultyAtStart, officialCampaign: official }, section, true);
+    }
+
     // 게임 데이터의 원본 승리 GIF 첫 프레임을 해독한다. 없으면 던져 무장과 확인 대기를 보존한다. (2026-12-18 WB04-E2797)
     _loadFinalEndingImage() {
         const bytes = this._gameData?.files.read(FINAL_ENDING_IMAGE);
@@ -3944,7 +3987,7 @@ export class Netstorm {
     // 무장한 성공 확인이면 안내/팝업/HUD 단추를 걷고 게임 시계를 멈춘 채 전체 화면 엔딩과 팡파르를 시작하고 true 다. 화면 표시 방식·옵션은 바꾸지 않는다. (2026-12-18 WB04-E2797)
     _beginFinalEnding(event) {
         if (!this._finalEnding.confirm(event.y | 0, () => this._loadFinalEndingImage())) return false;
-        this._cancelLongPress(); this._closeCampaignPopups(); this._mainMenu?.setDialog(null); this._gameMenuButton?.hide();
+        this._cancelLongPress(); this._closeCampaignPopups(); this._mainMenu?.setDialog(null); this._gameMenuButton?.hide(); this._rotateButton?.setVisible(false);
         this._gameClock.pushGamePause(); this._finalEndingPaused = true;
         this._requestFinalEndingMusic();
         if (this._mainMenu) this._mainMenu.dirty = true; this._displayDirty = true; this._applyCursor();
@@ -4347,6 +4390,7 @@ export class Netstorm {
         style.top = `${next.top}px`;
         style.visibility = next.visible ? 'visible' : 'hidden';
         this._gameMenuButton?.layout(next);
+        this._rotateButton?.layout(next);
         this._displayDirty = true;
         if (this._state === AppState.MAIN_MENU || this._state === AppState.TERRAIN_PREVIEW) this._ensureSurface();
         if (this._clientPaletteScreen) this._resizeClientPaletteScreen(next.logicalWidth, next.logicalHeight);
@@ -5141,6 +5185,7 @@ export class Netstorm {
         // 같은 입력 단계에서 호스트 모달이 큐를 맡으면 월드 입력으로 중복 전달하지 않는다.
         const hostInputHandled = this.platform.extensions.invoke('input.frame', () => false, this);
         if (!hostInputHandled && this._campaignDisplayActive()) this._runCampaignInputFrame();
+        this._updateRotateButton(); // 이 프레임의 집기·배치·취소 결과를 회전 버튼 표시에 반영한다.
         const pendingInput = this.platform.extensions.invoke('input.pending', () => null, this);
         if (pendingInput?.then) {
             const owner = { root: this._root, generation: this._loadGeneration, clock: this._gameClock, local: this._clientLocal, canvas: this._canvas, world: this._campaignWorld }; // 실제 입력을 소비한 같은 앱/World만 준비 뒤 재개할 수 있다.
@@ -5207,12 +5252,17 @@ export class Netstorm {
         if (!this._clientGameplay?.player?.playerKnown) return;
         const storage = this._surfaceStorage, kernel = this._clientKernel, screen = this._clientPaletteScreen, clock = this._gameClock;
         if (!storage || !kernel || !screen || !clock) throw new Error('번개 기술 부모의 실제 표면 저장소·커널·팔레트·시계 없음');
-        // cpppj도 메타맵 기록 조회(00479650)를 복원하지 않아 예외를 낸다. 표시 전용 효과라 Electron 메타에서는 상태·난수 변화 없이 건너뛴다(웹의 metamap은 항상 거짓). (2026-12-18 E2774)
-        if (storage.ownerMode.challenge) { if (!this._metaThunderNoted) { this._metaThunderNoted = true; console.info('Netstorm: 메타맵 번개 표시 00479650 은 원본 클론에도 미복원이라 건너뜁니다.'); } return; }
-        const players = this._clientCoreData.players;
-        const at = (this._clientGameplay.player.battleOwner >>> 0) * 180 + 0x9c;
-        if (at < 0 || at + 4 > players.length) throw new RangeError('번개 현재 Player 기술 DWORD 범위');
-        const parent = (players[at] | (players[at + 1] << 8) | (players[at + 2] << 16) | (players[at + 3] << 24)) >>> 0;
+        // 메타 참가자의 물리 구조는 플랫폼 장치에 남기고 현재 부모 조회만 공유한다. 일반 전투는 기존 Player 기술 DWORD를 읽는다.
+        let parent;
+        if (storage.ownerMode.challenge) {
+            if (typeof this._clientChallenge?.participantObject !== 'function') throw new Error('번개 현재 참가자 객체 조회 장치 없음');
+            parent = this._clientChallenge.participantObject(this._clientGameplay.player.battleOwner);
+        } else {
+            const players = this._clientCoreData.players;
+            const at = (this._clientGameplay.player.battleOwner >>> 0) * 180 + 0x9c;
+            if (at < 0 || at + 4 > players.length) throw new RangeError('번개 현재 Player 기술 DWORD 범위');
+            parent = (players[at] | (players[at + 1] << 8) | (players[at + 2] << 16) | (players[at + 3] << 24)) >>> 0;
+        }
         if (!parent) return;
         if (parent > 65535 || parent >= storage.pool.capacity) throw new RangeError('번개 기술 부모의 실제 SID 범위');
         const process = new ThunderProcess(this._hostScreenMode()?.fullScreen ?? false, {
