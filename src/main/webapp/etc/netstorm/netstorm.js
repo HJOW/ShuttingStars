@@ -59,6 +59,7 @@ import { WebSoundDevice } from './audio/web-sound-device.js';
 import { IndexedSurface, fitImageToHeight } from './render/indexed-surface.js';
 import { IndexedPresenter, normalizeScaling } from './render/presenter.js';
 import { menuTitleLayer } from './render/menu-title-color.js'; // 미션 DIB로 덮는 영역의 메뉴 RGB를 정리한다.
+import { copyDrawSurface, drawLayerFor, drawPictureFor, watchDrawSurface } from './render/draw-observer.js'; // 호스트의 선택적 표시 층이다. 웹에는 없다.
 import { GameAgentHost } from './platform/game-agent-host.js';
 import { installWebMcp } from './platform/webmcp-tools.js';
 import { Screen, ScreenMode } from './render/screen.js';
@@ -1221,6 +1222,7 @@ export class Netstorm {
             const source = row * view.pitch + rect.left, target = row * surface.width + rect.left;
             surface.pixels.set(view.pixels.subarray(source, source + rect.right - rect.left), target);
         }
+        copyDrawSurface(view.pixels, view.pitch, surface.pixels, surface.width, rect);
         this._displayDirty = true;
         if (layout.visible) {
             if (!this._ctx) throw new Error('Client Screen의 현재 Canvas 문맥 누락');
@@ -3108,7 +3110,7 @@ export class Netstorm {
             bitmap = this._titleBitmaps[index] = canvas;
         }
         const origin = titleScreenOrigin(width, height, bitmap.width, bitmap.height);
-        ctx.drawImage(bitmap, origin.x, origin.y);
+        ctx.drawImage(drawPictureFor(screens[index].image) ?? bitmap, origin.x, origin.y, bitmap.width, bitmap.height);
     }
 
     // 메인 메뉴로 들어간다. 메뉴 화면을 만들고(처음 한 번) 현재 논리 크기로 배치하며, 창 제목과 메뉴 음악을 원본처럼 맞춘다.
@@ -3626,6 +3628,13 @@ export class Netstorm {
             applyScriptConfig(String(command.argument), (key, value) => this._gameData.set(key, value));
             return true;
         }
+        // `<$Tell,섹션>`: 창 없이 값만 정한 섹션이 다음 안내로 넘긴다(길드 만들기의 확인 창, 사용자 제작 미션의 선택 단추). 원본은 다음 입력에서 처리하므로 서로 부르는 섹션도 멈추지 않는다 — 여기서는 32단계에서 끊는다. (2026-12-25 E3019)
+        if (name === 'tell') {
+            if ((this._inlineTellDepth ?? 0) >= 32) { console.warn(`Netstorm: 서로 부르는 안내 섹션을 멈춥니다: ${command.argument}`); return false; }
+            this._inlineTellDepth = (this._inlineTellDepth ?? 0) + 1;
+            try { this._openTell(String(command.argument)); } finally { this._inlineTellDepth -= 1; }
+            return true;
+        }
         if (name === 'warning') {
             // 미션 HUD 가 있으면 오른쪽 위 경고 표시에 올린다(원본 UberGump 의 Warning 명령 → warnings_->Add). 인자의 `~B~E~y` 같은 서식 부호는 경고판이 해석한다. PriestImmobile·islandUnderAttack·WarnPriestTaken·
             // WarnYourPriestTaken·WarnNeutralPriestTaken·AllianceBroken 안내 섹션이 이 명령 한 줄뿐이라, 이전에는 콘솔에만 남아 미션 중 경고 문구가 화면에 나오지 않았다. HUD 가 없으면(메뉴 등) 콘솔에만 남긴다. (2026-11-22 WB04-E1228)
@@ -3680,7 +3689,7 @@ export class Netstorm {
     _startSkirmish(settings) {
         if (this.options.startSkirmish) return Boolean(this.options.startSkirmish(settings));
         if (!this._assetLoader || !this._clientGuide || !this._gameData || this._state !== AppState.MAIN_MENU) { console.warn('Netstorm: 스커미시 시작에 필요한 자료·Guide·메인 메뉴가 없습니다.'); return false; }
-        const launch = buildSkirmishLaunch(settings, Math.floor(Math.random() * 0x100000000) >>> 0);
+        const launch = buildSkirmishLaunch(settings, Math.floor(Math.random() * 0x100000000) >>> 0, originalLanguageNumber(this._gameData.productLanguage)); // 선택 언어를 시작 브리핑에도 넘긴다(2026-12-24 E2992, WB/EL-CP1554-1).
         if (!launch.islands.length) { console.warn('Netstorm: 스커미시 시작 섬 후보가 모자랍니다.'); return false; }
         return this._queueMissionStart(() => {
             const loading = this._missionLoadingWindow;
@@ -3927,12 +3936,15 @@ export class Netstorm {
     // 인자는 먼저 별칭을 풀어 쓴다: Priest Training 7 완료 안내의 Training Menu 단추가 가리키는 원본 오타 `BC1Menu` 는 bc1menu76 으로 연결한다. (2026-11-23 WB04-E1245)
     _beginCampaignFromDialog(argument) {
         const name = resolveMissionBeginName(argument);
-        if (!/^tutorial[1-6]$/iu.test(name) && !['thewarbegins', 'masterofwhirligigs', 'savetheisland', 'fragilefortune', 'thunderingpower', 'dissolvedalliance', 'thenoose', 'rainvsrain', 'runforit', 'guardmyback', 'surrounded', 'breakingthrough', 'totherescue', 'vicious', 'enemyterritory', 'finalconfrontation', 'bc1menu76', 'bc2bridging76', 'bc3acid_bar76', 'bc4bow_rush76', 'bc5walkers76', 'bc6mows76', 'bc7sun_bars76', 'bc8fury76', 'bc9ssun_bars76'].includes(name.toLowerCase())) { console.info(`Netstorm: 미션 '${name}' 은(는) 아직 연결되지 않았습니다.`); return false; }
+        const listed = /^tutorial[1-6]$/iu.test(name) || ['thewarbegins', 'masterofwhirligigs', 'savetheisland', 'fragilefortune', 'thunderingpower', 'dissolvedalliance', 'thenoose', 'rainvsrain', 'runforit', 'guardmyback', 'surrounded', 'breakingthrough', 'totherescue', 'vicious', 'enemyterritory', 'finalconfrontation', 'bc1menu76', 'bc2bridging76', 'bc3acid_bar76', 'bc4bow_rush76', 'bc5walkers76', 'bc6mows76', 'bc7sun_bars76', 'bc8fury76', 'bc9ssun_bars76'].includes(name.toLowerCase());
+        // 목록 밖의 이름(사용자 제작 미션)은 호스트가 파일 읽기 함수를 줄 때만 시작한다. 웹에는 그런 파일이 없어 안내만 남긴다. (2026-12-25 E3020)
+        const source = listed ? null : this.platform.extensions.invoke('campaign.missionSource', () => null, this, name);
+        if (!listed && typeof source !== 'function') { console.info(`Netstorm: 미션 '${name}' 은(는) 아직 연결되지 않았습니다.`); return false; }
         if (!this._clientGuide || this._state !== AppState.MAIN_MENU) throw new Error('미션 시작의 현재 Guide·메뉴 수명 누락');
         // 현재 미션이 있으면 원본 MissionBegin 처럼 먼저 떠나고(Guide 닫기·월드 반납·메인 메뉴 복귀) 새 미션을 시작한다. (2026-11-20 WB04-E1085)
         if (this._campaignWorld || this._clientGuide.current()) this._leaveCampaignMission();
         this._markSkirmishRun(name);
-        this._lastCampaignMission = { name, demo: 0, mode: 0 }; this._clientGuide.begin(name); return true;
+        this._lastCampaignMission = { name, demo: 0, mode: 0, source }; this._clientGuide.begin(name, 0, 0, source); return true;
     }
 
     // 메인 메뉴를 45초 동안 건드리지 않으면 Auto-Demo 옵션이 켜진 경우 DemoStormRages 데모를 시작한다(원본 `004cee80` 무활동 감시). 대화창·펼침 메뉴가 열려 있거나 포인터가 움직이면 기한을 다시 잡고, 미션 중에는 감시를 해제해 돌아올 때 새로 잡는다. (2026-11-20 WB04-E1092)
@@ -4034,6 +4046,7 @@ export class Netstorm {
         if (!this._displayDirty) return;
         menuTitleLayer(this._surface.pixels)?.clear();
         this._finalEnding.fit(this._surface.width, this._surface.height, this._surface.pixels);
+        drawLayerFor(this._surface.pixels)?.named(this._surface.pixels, FINAL_ENDING_IMAGE, 0, 0, this._surface.width, this._surface.height, this._surface.bounds);
         this._presenter.setPalette(this._resources.palette.rgb);
         this._presenter.present(ctx, this._surface, layout, true);
         this._displayDirty = false;
@@ -4097,7 +4110,7 @@ export class Netstorm {
         const width = layout.logicalWidth;
         const height = layout.logicalHeight;
         if (!this._surface || this._surface.width !== width || this._surface.height !== height) {
-            this._surface = new IndexedSurface(width, height);
+            this._surface = new IndexedSurface(width, height); watchDrawSurface(this._surface.pixels, width, height);
             this._mainMenu?.resize(width, height);
             this._displayDirty = true;
         } else if (this._mainMenu && (this._mainMenu.width !== width || this._mainMenu.height !== height)) {
