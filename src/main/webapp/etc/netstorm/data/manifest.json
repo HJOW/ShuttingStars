@@ -441,6 +441,350 @@
       "use": "공통 Stone Tower TYPE: 생산 가격300 SP와 기존 프레임/속성"
     },
     {
+      "path": "d/keepIslandStages.json",
+      "source": "assets/keep-your-island/stages.json",
+      "bundle": "menu",
+      "size": 137977,
+      "sha256": "c130c9eb88a54cef2951e7ead02e56b1ffa6f0be333f5e291f9ff03345ecc1ef",
+      "use": "21차 캠페인 Twisted Tide 스테이지 배치·경로·웨이브 공통 자료"
+    },
+    {
+      "path": "d/KeepIsland.english",
+      "source": "assets/keep-your-island/english/KeepIsland.english",
+      "bundle": "menu",
+      "size": 930,
+      "sha256": "0a3c6e2cd104c4c4d2836886fb80ce53c2a634d509c1722f6fec2db13dd071c8",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland1.english",
+      "source": "assets/keep-your-island/english/KeepIsland1.english",
+      "bundle": "menu",
+      "size": 878,
+      "sha256": "d94e2ad78882e4622ca89f7256f25fbb2d58a5501d1f089a2501a09627d224c2",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland2.english",
+      "source": "assets/keep-your-island/english/KeepIsland2.english",
+      "bundle": "menu",
+      "size": 806,
+      "sha256": "48bbf60d53941c6f310da284c8f26b3086d102bc93d2858b341e35ef8ff2862e",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland3.english",
+      "source": "assets/keep-your-island/english/KeepIsland3.english",
+      "bundle": "menu",
+      "size": 828,
+      "sha256": "b07f6242ea415eb48b5f655157d2c0eb8e072f089510fe8a790bb0a024f6c4f6",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland4.english",
+      "source": "assets/keep-your-island/english/KeepIsland4.english",
+      "bundle": "menu",
+      "size": 774,
+      "sha256": "d40786fae7d649922637d0cb0246e03f6144225efd11351e2cc6955ef49d6ad7",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland5.english",
+      "source": "assets/keep-your-island/english/KeepIsland5.english",
+      "bundle": "menu",
+      "size": 802,
+      "sha256": "6dca7abc0e4cfd0da389610a77d3d77e2178b749243817e60714d62be337ff33",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland6.english",
+      "source": "assets/keep-your-island/english/KeepIsland6.english",
+      "bundle": "menu",
+      "size": 784,
+      "sha256": "b390bd05afb2ca648a48c263063f057f27cc9583cb3c0c222dafc89a53873b72",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland.korean",
+      "source": "assets/keep-your-island/korean/KeepIsland.korean",
+      "bundle": "korean",
+      "size": 1024,
+      "sha256": "aa2b9801bb1a45442cfc39d3a39013b1f8b08e91c44fbe1cfe8be8003cea65ff",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland1.korean",
+      "source": "assets/keep-your-island/korean/KeepIsland1.korean",
+      "bundle": "korean",
+      "size": 996,
+      "sha256": "059cb85e51963036a35b6ed7fc0ac56ca186c03a49836b507445c97f6aea8127",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland2.korean",
+      "source": "assets/keep-your-island/korean/KeepIsland2.korean",
+      "bundle": "korean",
+      "size": 909,
+      "sha256": "b80c14a40d279b9d5deaa74426074a0c8b978c45dccface112d1423eccb4a4ae",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland3.korean",
+      "source": "assets/keep-your-island/korean/KeepIsland3.korean",
+      "bundle": "korean",
+      "size": 883,
+      "sha256": "6f1e1ad328ef8c275db82d71dca43048f8c854ae478b917008a050f235cca7a4",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland4.korean",
+      "source": "assets/keep-your-island/korean/KeepIsland4.korean",
+      "bundle": "korean",
+      "size": 861,
+      "sha256": "05fae051c4579d1c5a64563092ad7fef4bb61a729353713123aafa21c534b290",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland5.korean",
+      "source": "assets/keep-your-island/korean/KeepIsland5.korean",
+      "bundle": "korean",
+      "size": 894,
+      "sha256": "6a3be0e86aa84679520f8a8eb5510e01921c8e6630c7bdbf53d1483af288c346",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland6.korean",
+      "source": "assets/keep-your-island/korean/KeepIsland6.korean",
+      "bundle": "korean",
+      "size": 903,
+      "sha256": "26c5c87802a994a19ad7a9202eaaa484215ad9a5509dd0be8e4b3a608fbc6ea2",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland.japanese",
+      "source": "assets/keep-your-island/japanese/KeepIsland.japanese",
+      "bundle": "japanese",
+      "size": 1030,
+      "sha256": "1dc9bab55c1fd9b78e1d6aad93230b6906d3e0f6de5cce4d14414f86b6d048a4",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland1.japanese",
+      "source": "assets/keep-your-island/japanese/KeepIsland1.japanese",
+      "bundle": "japanese",
+      "size": 948,
+      "sha256": "2aa76e0a5a1d06122698742265e1136ca752c5127631d4bd01ed1e418fe7e542",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland2.japanese",
+      "source": "assets/keep-your-island/japanese/KeepIsland2.japanese",
+      "bundle": "japanese",
+      "size": 978,
+      "sha256": "1c2d26b8cd317ee8953afefdfbc2a396dc8e0b11decd48cdcd4e93c771e61bd3",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland3.japanese",
+      "source": "assets/keep-your-island/japanese/KeepIsland3.japanese",
+      "bundle": "japanese",
+      "size": 954,
+      "sha256": "c89d59e9ee57ef0abe5de4f45fcb26223533b3a0434f3dbed554c33cffa9aa43",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland4.japanese",
+      "source": "assets/keep-your-island/japanese/KeepIsland4.japanese",
+      "bundle": "japanese",
+      "size": 891,
+      "sha256": "5f34e39b194506c0e29094e967df4e1a4e842c5558c892e143f698bc5d9356a1",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland5.japanese",
+      "source": "assets/keep-your-island/japanese/KeepIsland5.japanese",
+      "bundle": "japanese",
+      "size": 954,
+      "sha256": "13e7ae6aada54c25ca4ad09b87d67d5fec6c8a8670231cc50845213ddf019dde",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland6.japanese",
+      "source": "assets/keep-your-island/japanese/KeepIsland6.japanese",
+      "bundle": "japanese",
+      "size": 917,
+      "sha256": "e0d312bcb52d3617f9f529a2fba05d3bfc309b4c83e058f88ee3d4fcebc6507a",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland.german",
+      "source": "assets/keep-your-island/german/KeepIsland.german",
+      "bundle": "german",
+      "size": 996,
+      "sha256": "72fb01f9bf9db3acb3856f9829b5a9d7145a894dc3e9b573e74cc2941153cfd3",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland1.german",
+      "source": "assets/keep-your-island/german/KeepIsland1.german",
+      "bundle": "german",
+      "size": 926,
+      "sha256": "72e04565e6b2f9bd2988f04087e14422307bd6185ea8e6b1dc357e032a62944b",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland2.german",
+      "source": "assets/keep-your-island/german/KeepIsland2.german",
+      "bundle": "german",
+      "size": 868,
+      "sha256": "72e972e21137e04b8ecfd665f751552a5c70c19fe07aeddfbb87f2b6ec985d17",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland3.german",
+      "source": "assets/keep-your-island/german/KeepIsland3.german",
+      "bundle": "german",
+      "size": 865,
+      "sha256": "4b09c6dae178c2ccfcf87b80a35b624711ebb26577e6f297abe17ba7e6103233",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland4.german",
+      "source": "assets/keep-your-island/german/KeepIsland4.german",
+      "bundle": "german",
+      "size": 824,
+      "sha256": "523c2af54b3901304f336f3ccc2e04fab93ba3643ac100fd6eafab615284dbd2",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland5.german",
+      "source": "assets/keep-your-island/german/KeepIsland5.german",
+      "bundle": "german",
+      "size": 838,
+      "sha256": "7355ccc362f6e429928354c27a056dd2bcebc2829b03241a2af32a31d4174892",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland6.german",
+      "source": "assets/keep-your-island/german/KeepIsland6.german",
+      "bundle": "german",
+      "size": 826,
+      "sha256": "57865862efdcc4477f479f89db662ea6ddde732056a94e491533e9e828ca89b5",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland.french",
+      "source": "assets/keep-your-island/french/KeepIsland.french",
+      "bundle": "french",
+      "size": 976,
+      "sha256": "35f1a4452c75909439625fef9ac49b9883f1633f85d06fd6192f923c39da84d4",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland1.french",
+      "source": "assets/keep-your-island/french/KeepIsland1.french",
+      "bundle": "french",
+      "size": 911,
+      "sha256": "4c061465acba528518669258fccb8d19338e00197c1fb5a37c3e5f104af3a07a",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland2.french",
+      "source": "assets/keep-your-island/french/KeepIsland2.french",
+      "bundle": "french",
+      "size": 903,
+      "sha256": "c518732b454c5cd8a8bbf364579d471b3aa6721d8a368ebfc0d13ad8c8574b54",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland3.french",
+      "source": "assets/keep-your-island/french/KeepIsland3.french",
+      "bundle": "french",
+      "size": 900,
+      "sha256": "e5ad7fe0d953d54795f761bff30f2a6317a9021dec306bd8a93df146bfe007c3",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland4.french",
+      "source": "assets/keep-your-island/french/KeepIsland4.french",
+      "bundle": "french",
+      "size": 855,
+      "sha256": "c56e8720dc97eadfeae65bab2942c6042d6ea460fe78979f60d6edcc7957071c",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland5.french",
+      "source": "assets/keep-your-island/french/KeepIsland5.french",
+      "bundle": "french",
+      "size": 887,
+      "sha256": "404e0070abcb5fa72c187f2a0a29ac8a196f8e8458a48967a558596f06adef6e",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland6.french",
+      "source": "assets/keep-your-island/french/KeepIsland6.french",
+      "bundle": "french",
+      "size": 860,
+      "sha256": "b488b7c8ce2161ec9e471dba5212813c25fdf9a5bcafb23f96176b94bc7db0e5",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland.spanish",
+      "source": "assets/keep-your-island/spanish/KeepIsland.spanish",
+      "bundle": "spanish",
+      "size": 978,
+      "sha256": "7c5788bbc804a2103164837b996a1d2e295f2a5978eba6afb875963dcfb8de8f",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland1.spanish",
+      "source": "assets/keep-your-island/spanish/KeepIsland1.spanish",
+      "bundle": "spanish",
+      "size": 885,
+      "sha256": "9ab8a6a08ea030889acac295a8978f94f485fd46973427e0cd2c8a4f34d1ef78",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland2.spanish",
+      "source": "assets/keep-your-island/spanish/KeepIsland2.spanish",
+      "bundle": "spanish",
+      "size": 868,
+      "sha256": "52a159ea781c5e350135d8bc911157627bef2c56970999745d40b3e94232fff4",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland3.spanish",
+      "source": "assets/keep-your-island/spanish/KeepIsland3.spanish",
+      "bundle": "spanish",
+      "size": 867,
+      "sha256": "34e5ffc8929780d2bc27e7dd93916e19a67ddbd15a450f23e47dbb29421eb892",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland4.spanish",
+      "source": "assets/keep-your-island/spanish/KeepIsland4.spanish",
+      "bundle": "spanish",
+      "size": 810,
+      "sha256": "added43ae30a44d3cb52d9a622f0138327ce8dcbd5489a1dca4c7c8b94ccd54a",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland5.spanish",
+      "source": "assets/keep-your-island/spanish/KeepIsland5.spanish",
+      "bundle": "spanish",
+      "size": 847,
+      "sha256": "a2791730f44c46b7f56c7f6148230c3cb005c59f9b68ec0c7f5c7e1b1cdbb6d0",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
+      "path": "d/KeepIsland6.spanish",
+      "source": "assets/keep-your-island/spanish/KeepIsland6.spanish",
+      "bundle": "spanish",
+      "size": 845,
+      "sha256": "c44c3c0db81cf81f4007e511e4485723f58a69bbb25acee448e43e9bbdd2f54f",
+      "use": "21차 캠페인 Twisted Tide 목록/스테이지 대본(공통 자료 그대로)"
+    },
+    {
       "path": "music/ser22.mus",
       "source": "assets/game-data/music/ser22.mus",
       "bundle": "menu-music",
@@ -2348,8 +2692,8 @@
       "path": "d/xlat.korean",
       "source": "webpj/translations/xlat.korean",
       "bundle": "korean",
-      "size": 48130,
-      "sha256": "81b1284b96365dfb5a01a2a8591f127c9769e7345f02e562701873ca6e9104ab",
+      "size": 58787,
+      "sha256": "c38a22b86278e179c36193632e639507a2c23f683db93e7093ce89190e912917",
       "use": "한국어 UI 문자열 번역표(원본 xlat 형식, UTF-8): 메뉴·도움말 라벨과 미션 설치의 플레이어 이름"
     },
     {
@@ -2700,8 +3044,8 @@
       "path": "d/xlat.japanese",
       "source": "assets/lang/japanese/xlat.japanese",
       "bundle": "japanese",
-      "size": 43958,
-      "sha256": "141d9f5088c0500b023ba23bdb9c1ecfe73575391e3cad064856caab7bc3ba03",
+      "size": 63360,
+      "sha256": "ad4217f88a4a3b10c894cbee9644486b2a57a6622e3b10fdc56b43e60677b948",
       "use": "공용 일본어 UI/튜토리얼 안내39키 번역표(UTF-8)"
     },
     {
@@ -3052,8 +3396,8 @@
       "path": "d/xlat.german",
       "source": "assets/lang/german/xlat.german",
       "bundle": "german",
-      "size": 40958,
-      "sha256": "3d5d3a038b52d9bcaacd56c1c23aa4d34b20bcb202f10438915ed7ee421e38fe",
+      "size": 59712,
+      "sha256": "1108f06a1f7e398f55038e7a064a306117745add1b70ebf8590e5dd103d330df",
       "use": "공통 UI/튜토리얼 조건 안내39키 번역표"
     },
     {
@@ -3196,8 +3540,8 @@
       "path": "d/help.german",
       "source": "assets/lang/german/d/help.german",
       "bundle": "german",
-      "size": 142575,
-      "sha256": "0e60a59cd4ccf9e499530ab436dbc67623bd44ed9fb7fc39652ed07ca652bb4b",
+      "size": 142563,
+      "sha256": "3d3d05a23eaceca2064717f67f128bc65ee904d1d4ed20c2d0c097c0c18ddfe4",
       "use": "공통 공식43본문. 명령/초기값 보존·출처는 공통 provenance.json 참조"
     },
     {
@@ -3309,7 +3653,7 @@
       "source": "assets/lang/german/d/tell.german",
       "bundle": "german",
       "size": 74201,
-      "sha256": "23fdb6c72ec553d1ee3e24edf7bc0e9393f589ecc2e8cf4b74ef5bbaaf326b1f",
+      "sha256": "4f92d6838486e46b9cc8364aef6c0c29ae3dd773c110711328eff30195c3dced",
       "use": "공통 공식43본문. 명령/초기값 보존·출처는 공통 provenance.json 참조"
     },
     {
@@ -3404,8 +3748,8 @@
       "path": "d/xlat.french",
       "source": "assets/lang/french/xlat.french",
       "bundle": "french",
-      "size": 41218,
-      "sha256": "9baa3865e8077238e0a60212d91873a94733333a19b06278396074ef8911b350",
+      "size": 59417,
+      "sha256": "e26bd32351e90e5c52a9e2bc16c03139b750bffaabb8daffaedbcb2b5e915a95",
       "use": "공통 UI/튜토리얼 조건 안내39키 번역표"
     },
     {
@@ -3548,8 +3892,8 @@
       "path": "d/help.french",
       "source": "assets/lang/french/d/help.french",
       "bundle": "french",
-      "size": 138777,
-      "sha256": "98b6c92291605b5d0416b509b8c3cb287b2e5b21e46078079171db75f82b61e3",
+      "size": 138758,
+      "sha256": "b53bd85b014c46b5112972efdc76e5f91e62673043636db0cfafd500b344a49c",
       "use": "공통 공식43본문. 명령/초기값 보존·출처는 공통 provenance.json 참조"
     },
     {
@@ -3756,8 +4100,8 @@
       "path": "d/xlat.spanish",
       "source": "assets/lang/spanish/xlat.spanish",
       "bundle": "spanish",
-      "size": 40720,
-      "sha256": "260e92b76632e86ddf3ddb0cd34b9a9c3f81cba539ea22af296c509ffe07fbd3",
+      "size": 58019,
+      "sha256": "92423f58deb401a9eb588d3f2839b9f7e48b88e30f21e473bca90221c68b4e04",
       "use": "공통 UI/튜토리얼 조건 안내39키 번역표"
     },
     {
@@ -3812,8 +4156,8 @@
       "path": "d/bc7sun_bars76.spanish",
       "source": "assets/lang/spanish/d/bc7sun_bars76.spanish",
       "bundle": "spanish",
-      "size": 2553,
-      "sha256": "fb323608f413fca9cc65d9a25c0e042d64e89a797e36b125f8db013cf4e501b7",
+      "size": 2554,
+      "sha256": "66c58a08281958e96dcbacdd16632583f690372fb71807263c7e231f59014ab1",
       "use": "공통 공식43본문. 명령/초기값 보존·출처는 공통 provenance.json 참조"
     },
     {
@@ -3821,7 +4165,7 @@
       "source": "assets/lang/spanish/d/bc8fury76.spanish",
       "bundle": "spanish",
       "size": 3390,
-      "sha256": "30e7bb04911c7b5903bc5f25606f5af6f0d920435c6455bd8f2405e8ba83c3f7",
+      "sha256": "df1f18bbc462e66e8b4218e994dd5ba54dee3d4c9a5ffe9ef07020bd60c1fb95",
       "use": "공통 공식43본문. 명령/초기값 보존·출처는 공통 provenance.json 참조"
     },
     {
@@ -3900,8 +4244,8 @@
       "path": "d/help.spanish",
       "source": "assets/lang/spanish/d/help.spanish",
       "bundle": "spanish",
-      "size": 131686,
-      "sha256": "e642a8474ba1b75c8845adc02aeb9086c1d69c37f33f3ebeebcf1bec85706694",
+      "size": 131676,
+      "sha256": "993f6ead865d6dfc801853c9a2b24d55337edfd8104e7cd66b7e33f8325df424",
       "use": "공통 공식43본문. 명령/초기값 보존·출처는 공통 provenance.json 참조"
     },
     {
