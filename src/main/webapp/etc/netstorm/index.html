@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
     <head>
         <meta charset="UTF-8"/>
         <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -16,6 +16,7 @@
             var delays = [500, 1500, 3500], tries = 0;
             var languages = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
             var korean = /^ko/i.test(String(languages[0] || ''));
+            if (korean) document.documentElement.lang = 'ko'; // 게임이 시작되면 게임 언어에 맞춰 다시 정한다. (2026-12-30 WB04-E3074)
             var note = document.createElement('div');
             note.id = 'netstorm_boot';
             note.textContent = korean ? '불러오는 중...' : 'Loading...';
@@ -32,6 +33,11 @@
                 document.body.appendChild(script);
             }
             load();
+            // 메인 메뉴를 바꾸는 별도 스크립트다. 번들과 따로 불러오므로 없거나(404 로그만 남음) 늦어도 게임 시작을 막지 않는다. 도착하면 앱에 알린다. (2026-12-30 WB04-E3071)
+            var homepage = document.createElement('script');
+            homepage.src = 'dist/homepage.js';
+            homepage.onload = function () { window.dispatchEvent(new Event('netstorm-homepage')); };
+            document.body.appendChild(homepage);
         })();
         </script>
     </body>

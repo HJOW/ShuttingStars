@@ -4,7 +4,7 @@ import { readClientCrtClock } from './core/client-crt-clock.js'; // 별도 CRT �
 // Canvas 의 크기와 위치를 계산·적용하며, 포인터·키보드 입력을 게임 논리 좌표로 바꾸고,
 // "로딩(자산 적재) → 시작 title 그림 → 클릭하여 시작 → 메인 메뉴(원본 복원)" 장면 전환과 프레임 루프를 제공한다.
 // 메인 메뉴는 원본 자산(www/data)을 8비트 색 번호로 합성해 표시하고, 돌 버튼 입력·button.wav·메뉴 음악을 원본 규칙대로 처리한다.
-// 메인 메뉴 버튼이 여는 다음 화면(캠페인·데모·도움말·옵션 등)과 게임 규칙은 아직 없다(후속 단계). 그 화면들의 본문(Tell 섹션)은 GameData 로 조회할 수 있다.
+// 메인 메뉴 버튼이 여는 화면(캠페인·데모·도움말·옵션 등)의 본문(Tell 섹션)은 GameData 로 조회하며, 게임 규칙과 화면 부품은 core/·ui/ 모듈이 맡는다.
 // 이 모듈은 import 시점에 DOM 을 건드리지 않으므로 Node 에서도 불러와 계산 함수를 검사할 수 있다.
 // (2026-10-23 WB01: 실행 골격 최초 작성)
 // (2026-10-23 WB03-M1: 원본 자산 적재·메인 메뉴·소리·원본 커서 연결)
@@ -196,6 +196,9 @@ import { KEEP_ISLAND_DATA_PATH, createKeepIslandFileSource, findKeepIslandStage,
 import { KEEP_ISLAND_NEXT_WAVE_TARGET, fillKeepIslandResult, keepIslandStatusText, keepIslandUpgradeItem, parseKeepIslandUpgradeTarget, readKeepIslandTexts } from './core/keep-island-text.js';
 import { createCanvasGlyphRasterizer } from './platform/glyph-rasterizer.js';
 import { MainMenuScreen, drawMainMenuBackground } from './ui/main-menu.js';
+import { AccessibleMenu } from './ui/accessible-menu.js';
+import { MainMenuKnowledge } from './ui/main-menu-knowledge.js'; // 메인 메뉴 도움말의 지식 창이다. (2026-12-30 WB04-E3072)
+import { HOMEPAGE_ITEM_COMMAND, HOMEPAGE_READY_EVENT, HomepageMenu } from './ui/homepage-menu.js'; // 번들 밖 homepage.js 의 메뉴 추가·변경을 잇는다. (2026-12-30 WB04-E3071)
 import { ClientGumpRoot } from './ui/client-gump-root.js';
 import { TITLE_SCREEN_COUNT, titleScreenIndexAt, titleScreenOrigin, titleScreenRgba } from './ui/title-screens.js';
 import { CHAT_FORMAT_COPY_LIMIT, CHAT_FORMAT_FRONT_VTABLE, chatFormatKey } from './ui/chat-format-dialog.js';
@@ -371,6 +374,7 @@ const PAUSE_COMMAND = 0x020000cf;
 const FINAL_ENDING_KEY_CODES = Object.freeze({ Escape: 'escape', Enter: 'enter', NumpadEnter: 'enter', Space: 'space' });
 // 마우스 버튼 번호(왼쪽 0·오른쪽 2)를 모듈 입력 이름으로 바꾼다. 다른 버튼은 null 이다. (2026-12-18 WB04-E2797)
 const finalEndingButton = (button) => (button === 0 ? 'left' : button === 2 ? 'right' : null);
+// 게임이 가로채어 브라우저 기본 동작을 막을 키 코드의 집합이다.
 const PREVENTED_KEYS = new Set([
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'PageUp', 'PageDown', 'Home', 'End',
 ]);
@@ -530,6 +534,7 @@ export function detectBrowserLanguage(navigatorLike = globalThis.navigator) {
     return first || navigatorLike?.language || navigatorLike?.userLanguage || undefined;
 }
 
+// 언어 이름이나 로케일 코드를 게임이 쓰는 언어 이름으로 정규화해 돌려준다.
 export function normalizeLanguage(value) {
     const text = String(value ?? '').toLowerCase();
     if (text === 'german' || /^de(?:-|$)/u.test(text)) return 'german';
@@ -641,6 +646,8 @@ export class Netstorm {
             previewMap: options.previewMap ?? (params.has('map') ? params.get('map') || 'savetheisland' : null),
             fillWindow: options.fillWindow ?? true,
             autoFocus: options.autoFocus ?? true,
+            // 메인 메뉴·도움말의 웹 접근성 층(ui/accessible-menu.js)을 켤지 여부이다. 웹 진입 모듈만 켜며 문서의 lang 도 바꾼다. 원본 비교 모드에서는 켜지 않는다. (2026-12-30 WB04-E3074)
+            accessibility: (options.accessibility ?? false) && !(options.originalComparison ?? false),
             maxCanvasPixels: Math.max(1, Math.floor(options.maxCanvasPixels ?? DEFAULT_MAX_CANVAS_PIXELS) || DEFAULT_MAX_CANVAS_PIXELS),
             assetBase: options.assetBase ?? DEFAULT_ASSET_BASE,
             // 자산 일시적 실패 재시도 간격(밀리초) 목록이다. 기본(null)은 AssetLoader 의 기본값이며 빈 배열이면 재시도하지 않는다. 검사가 실패를 바로 확인하려고 줄인다. (2026-11-24 WB04-E1300)
@@ -718,6 +725,8 @@ export class Netstorm {
         this._mods = null; this._modTimeSource = null; this._modValidation = null;
         // 웹 전용 모드 관리 DOM과 그 정지 한 단계는 같은 앱 수명에만 유지한다.
         this._modPanel = null;
+        // 메인 메뉴·도움말의 접근성 층이다. 켜지 않았으면 null 이다. (2026-12-30 WB04-E3074)
+        this._accessibility = null;
         // 메인 메뉴의 설정 JSON 창과, 복원 뒤 초기 화면을 한 번만 건너뛸 표시다.
         this._settingsPanel = null; this._resumeSettingsToMainMenu = false;
         // 실제 앱의 비고정 초기 시계가 UTC초 경계를 준비하는 동안에는 로딩 표시만 갱신한다.
@@ -846,6 +855,8 @@ export class Netstorm {
         this._presenter = null;
         // 메인 메뉴 화면이다. 메인 메뉴에 처음 들어갈 때 만든다.
         this._mainMenu = null;
+        // 번들 밖 homepage.js 가 더한 버튼과 바꾼 클릭이다. 메인 메뉴를 처음 만들 때 연결하며 원본 비교 모드에서는 만들지 않는다. (2026-12-30 WB04-E3071)
+        this._homepage = null;
         // 클릭 전에는 메뉴 객체가 없으므로 원본 자산과 높이별 확대 그림을 별도로 보관한다.
         this._startBackdrop = null;
         // 시작 팁 창을 아직 보여 주지 않은 첫 메인 메뉴인지 여부이다(원본 전역 00542530, 초기 1). 환영 창이 아닌 시작 흐름이 끝나면 꺼진다. init 에서 다시 켠다. (2026-10-30 WB03-J)
@@ -1010,6 +1021,7 @@ export class Netstorm {
             this._applyCanvasStyle();
             root.appendChild(canvas);
             this._bindEvents();
+            this._connectAccessibility();
             this._applyLayout();
             this._initializeClientRendererView();
             this._initializeAgentTools();
@@ -1222,6 +1234,7 @@ export class Netstorm {
             layout.logicalWidth !== view.width || layout.logicalHeight !== view.height || !view.pixels || view.pitch < view.width) throw new Error('Client Screen의 현재 DIB 출력 수명 누락');
         // DIB 패딩을 제외하고 지정된 영역의 각 행만 같은 색 번호로 복사한다.
         menuTitleLayer(surface.pixels)?.clear(rect);
+        // 지정 사각형의 각 행을 화면 버퍼에서 출력 표면의 같은 위치로 복사한다.
         for (let row = rect.top; row < rect.bottom; row += 1) {
             const source = row * view.pitch + rect.left, target = row * surface.width + rect.left;
             surface.pixels.set(view.pixels.subarray(source, source + rect.right - rect.left), target);
@@ -1564,6 +1577,7 @@ export class Netstorm {
         services.priestTakenName = (owner, currentName) => {
             if (!this._clientPlayers || !this._clientChatRecords || !this._clientGameplay || !this._clientSubscriber || !this._surfaceStorage) throw new Error('포획 안내 Player 이름의 실제 Client 수명 누락');
             const record = new Uint8Array(PLAYER_IDENTITY_RECORD_SIZE); RawPlayerIdentity.initialize(record, 0);
+            // 소유자 번호 4바이트를 little endian 순서로 Player 식별 기록 앞에 쓴다.
             for (let byte = 0; byte < 4; byte += 1) record[byte] = (owner >>> (8 * byte)) & 0xff;
             const identity = new RawPlayerIdentity(this._clientPlayers.records(), new Uint8Array(0), this._clientChatRecords, {
                 localOwner: () => this._clientGameplay.player.battleOwner, subscriber: () => this._clientSubscriber.mySubscriber().value,
@@ -1572,6 +1586,7 @@ export class Netstorm {
                 metamap: () => this._surfaceStorage.ownerMode.challenge, unknownName: () => 'SOMEONE',
             });
             if (!identity.resolve(record)) return 'SOMEONE';
+            // 식별 기록의 8바이트 위치부터 48 앞까지에서 이름의 NUL 종료 위치를 찾는다.
             let end = 8; while (end < 48 && record[end] !== 0) end += 1;
             if (end === 48) throw new RangeError('포획 안내 Player 이름 NUL 누락');
             return String.fromCharCode(...record.subarray(8, end));
@@ -2110,6 +2125,7 @@ export class Netstorm {
     _dispatchCampaignPause(event) {
         const game = this._clientGameplay, clock = this._gameClock, warnings = this._campaignProduction?.ui?.warnings(), world = this._campaignWorld;
         if (!game || !clock || !warnings || !world || !this._clientKencloud) throw new Error('일시정지의 현재 장치 수명 누락');
+        // 일시정지 처리가 읽는 원본 전역 주소를 현재 월드 값으로 바꿔 주는 조회 함수다.
         const read = (address) => {
             if (address === 0x00594fa4) return game.world.missionPost ? 1 : 0;
             if (address === 0x005c85a4) return game.world.editor ? 1 : 0;
@@ -2137,7 +2153,9 @@ export class Netstorm {
 
     // 게임 메뉴가 올려 둔 일시정지·음소거를 모두 되돌린다. 미션을 떠나도 다음 미션의 시계·소리가 멈춘 채 남지 않게 한다. (2026-11-20 WB04-E1089)
     _releaseCampaignPause() {
+        // 게임 메뉴가 쌓은 일시정지 깊이만큼 게임 시계의 일시정지를 해제한다.
         while (this._menuPauseDepth > 0) { this._gameClock?.popGamePause(); this._menuPauseDepth -= 1; }
+        // 게임 메뉴가 쌓은 음소거 깊이가 없어질 때까지 음소거를 해제한다.
         while (this._menuMuteDepth > 0) this._setCampaignMute(false);
     }
 
@@ -2174,6 +2192,7 @@ export class Netstorm {
     async stepFixedFrames(count = 1) {
         if (!(this.options.fixedFrameMs > 0)) throw new Error('고정 시각 모드(?fixed=밀리초)에서만 프레임을 직접 진행합니다.');
         const view = this._view();
+        // 요청한 횟수만큼 고정 시간을 더해 프레임을 하나씩 직접 실행한다.
         for (let index = 0; index < count; index += 1) {
             this._fixedStamp = (this._fixedStamp ?? 0) + this.options.fixedFrameMs; this._frameHandle = 0;
             // 비동기 호스트가 선택된 프레임만 실제 완료를 기다린다. 기본 웹의 동기 프레임 사이에는 새 기다림을 넣지 않는다.
@@ -2216,7 +2235,7 @@ export class Netstorm {
         case 0x594fb8: return Number(modes.fort); case 0x594fbc: return Number(modes.battle); case 0x594fc8: return Number(modes.challenge);
         case 0x548740: return window.current >>> 0; case 0x548710: return this._clientChatWindows.receivedMask >>> 0; case 0x548748: return this._clientChatWindows.newsTime >>> 0;
         case 0x548714: return this._clientChatManager.current().value >>> 0;
-        case 0x5ca92c: return 0; // 알림 Gump serial(PulseRegisteredIfIdle)은 아직 연결하지 않았다.
+        case 0x5ca92c: return 0; // 알림 Gump serial(PulseRegisteredIfIdle) 조회에는 0을 돌려준다.
         case 0x5b5dd8: return this._screenColors().named[33].index >>> 0;
         case 0x52edf6: return 0x41; case 0x544c5c: return 0;
         default: throw new RangeError(`실제 Chat 전역 조회 미연결: ${address.toString(16)}`);
@@ -2464,6 +2483,7 @@ export class Netstorm {
     _dispatchCampaignViewAction(event) {
         const game = this._clientGameplay, storage = this._surfaceStorage, world = this._campaignWorld, players = this._clientPlayers;
         if (!game || !storage || !world || !players || !this._clientKencloud) throw new Error('미션 ViewHome의 현재 장치 수명 누락');
+        // ViewHome 처리가 읽는 원본 전역 주소를 현재 Player·소유자 값으로 바꿔 주는 조회 함수다.
         const read = (address) => {
             if (address === 0x00595344) return game.player.playerKnown;
             if (address === 0x00594fc8) return Number(storage.ownerMode.challenge);
@@ -2815,6 +2835,7 @@ export class Netstorm {
         this._stopFrameLoop();
         this._abort?.abort();
         this._abort = null;
+        this._accessibility?.destroy(); this._accessibility = null;
         this._agentBridge?.dispose(); this._agentBridge = null;
         // 녹화 트랙·Blob 주소는 오디오 문맥을 닫기 시작하기 전에 같은 앱 수명에서 반납한다.
         this._agentHost?.dispose().catch((error) => reportGameError('webmcp-dispose', error, { state: this._state })); this._agentHost = null;
@@ -2823,7 +2844,7 @@ export class Netstorm {
         this._mainMenu?.cancel();
         this._closeMissionLoading();
         this.closeMenuLoading();
-        this._mainMenu = null;
+        this._mainMenu = null; this._homepage = null;
         this._startBackdrop = null;
         this._terrainPreview = null;
         this._settings = null;
@@ -3173,6 +3194,7 @@ export class Netstorm {
                 // 메인 메뉴 배경은 팔레트 전환이 만든 Kencloud 구름 캐시이다(원본 DrawKencloud). 캐시가 없으면 메뉴가 구름 GIF 를 깐다. (2026-11-24 WB04-E1298)
                 cloudSource: () => this._clientKencloud?.cacheImage() ?? null,
             });
+            this._connectHomepage();
         }
         this._ensureSurface();
         // 원본 State 3 설치의 정리·메뉴 팔레트 전환(구름 구축)·주변음 기한 재설정을 메뉴 상태로 바꾸기 전에 실행한다. (2026-11-23 WB04-E1280)
@@ -3182,6 +3204,37 @@ export class Netstorm {
         this._displayDirty = true;
         this._playMenuMusic();
         this._runMainMenuStartup();
+    }
+
+    // homepage.js 의 메뉴 추가·변경을 방금 만든 메인 메뉴에 잇는다. 파일이 이미 와 있으면 바로, 늦게 오면 도착 알림을 받고 적용한다. 파일이 없으면 아무 일도 하지 않는다.
+    // 원본 화면과 비교하는 실행에서는 연결하지 않는다. (2026-12-30 WB04-E3071, WB-HOME-1)
+    _connectHomepage() {
+        if (this.options.originalComparison) return;
+        const view = this._view(), menu = this._mainMenu;
+        this._homepage = new HomepageMenu({ source: () => view.netstormHomepage, language: () => this._gameData?.language ?? this.options.language,
+            changed: () => { if (this._mainMenu !== menu) return; menu.setExtraButtons(this._homepage.buttons()); this._displayDirty = true; } });
+        this._homepage.load();
+        if (typeof view.addEventListener === 'function') this._listen(view, HOMEPAGE_READY_EVENT, () => this._homepage?.load());
+    }
+
+    // 접근성 층을 만든다. 지금 화면이 무엇인지 알려 주고, 층이 쓰지 않는 키는 Canvas 의 키 처리로 받는다. (2026-12-30 WB04-E3074, WB-A11Y-1)
+    _connectAccessibility() {
+        if (!this.options.accessibility) return;
+        this._accessibility = new AccessibleMenu({ root: this._root, canvas: this._canvas, view: () => this._accessibilityView(),
+            decode: (bytes) => (bytes instanceof Uint16Array ? String.fromCharCode(...bytes) : displayTextCodec.decode(bytes)),
+            opensMenu: (command) => command.type === 'menu' || Boolean(this._homepage?.opensMenu(command)),
+            keyDown: (event) => this._onKeyDown(event), keyUp: (event) => this._onKeyUp(event),
+            // 키보드로 메뉴를 살피는 동안 자동 데모가 시작되지 않게 무활동 기한을 다시 잰다.
+            gesture: () => { this._mainMenuActivity.armed = false; this._retryAudioOnGesture(); this._displayDirty = true; } });
+    }
+
+    // 접근성 층이 볼 현재 화면이다. 범위 밖의 안내 창은 notice, 미션은 game, 모드·설정 HTML 창은 other 다. (2026-12-30 WB04-E3074)
+    _accessibilityView() {
+        const layout = this._layout, menu = this._mainMenu, dialog = menu?.dialog ?? null, state = this._state; let kind = 'loading';
+        if (state === AppState.ERROR) kind = 'error'; else if (state === AppState.CLICK_TO_START || state === AppState.TITLE) kind = 'start';
+        else if (state === AppState.TERRAIN_PREVIEW || this._campaignWorld || this._finalEnding.active) kind = 'game';
+        else if (state === AppState.MAIN_MENU && menu) kind = this._modPanel || this._settingsPanel ? 'other' : !dialog ? 'menu' : dialog instanceof HelpWindow ? 'help' : dialog instanceof MainMenuKnowledge ? 'knowledge' : 'notice';
+        return { kind, menu, dialog, language: this._gameData?.language ?? this.options.language, width: layout?.logicalWidth ?? 1, height: layout?.logicalHeight ?? 1, scale: layout?.scale ?? 1 };
     }
 
     // 메인 메뉴에 들어갈 때의 시작 창 흐름이다(원본 State3 부모 004b6fa9 이후의 Tell 순서).
@@ -3212,6 +3265,16 @@ export class Netstorm {
         } catch (error) {
             console.error('Netstorm: onMenuCommand 훅에서 예외가 발생했습니다.', error);
         }
+        // homepage.js 가 더한 버튼이나 바꾼 클릭이면 그쪽이 처리한다. 원래 동작은 넘겨받은 함수로 실행하며, 그사이 메뉴를 떠났으면 실행하지 않는다. (2026-12-30 WB04-E3071)
+        const menu = this._mainMenu, items = this._homepage?.popupItems(command) ?? null;
+        if (items) { this._showPopup(command.target, items, point); return; } // homepage.js 의 2차 메뉴다. (2026-12-30 WB04-E3073)
+        if (this._homepage?.run(command, label, () => { if (this._mainMenu === menu && this._state === AppState.MAIN_MENU && !this._campaignWorld && !menu.dialog) this._runMenuCommand(command, label, point); })) { this._displayDirty = true; return; }
+        this._runMenuCommand(command, label, point);
+    }
+
+    // 메인 메뉴 버튼의 원래 동작을 실행한다. (2026-12-30 WB04-E3071: homepage.js 가 부를 수 있게 _onMenuCommand 에서 분리)
+    _runMenuCommand(command, label, point = null) {
+        if (this._hostQuitPending || this._hostResetPending) return;
         // Tell 명령(Campaign·Demo·Credits)은 대화상자를, menu 명령(Help·Options)은 펼침 메뉴를 연다.
         if (command.type === 'tell') {
             this._openTell(command.target);
@@ -3389,11 +3452,16 @@ export class Netstorm {
         if (!this._mainMenu || !this._resources || !this._settings) return false;
         // 도움말 제공자가 있는 호스트에만 원본 기술 도움말 행을 추가한다.
         const technicalHelpAvailable = this.platform.extensions.invoke('presentation.technicalHelpAvailable', () => false);
-        const items = buildPopupItems(target, this._settings, { translate: this._resources.translate, includeAll: this.options.originalComparison || (target === 'help' && technicalHelpAvailable), technicalHelpAvailable, language: this._gameData?.language ?? this.options.language, resolutions: this._displayResolutions(), screenMode: this._hostScreenMode(), hostOptions: target === 'options' ? this.platform.extensions.invoke('presentation.options', () => [], this) : [] });
+        const items = buildPopupItems(target, this._settings, { translate: this._resources.translate, includeAll: this.options.originalComparison || (target === 'help' && technicalHelpAvailable), technicalHelpAvailable, knowledge: !this.options.originalComparison, language: this._gameData?.language ?? this.options.language, resolutions: this._displayResolutions(), screenMode: this._hostScreenMode(), hostOptions: target === 'options' ? this.platform.extensions.invoke('presentation.options', () => [], this) : [] });
         if (!items) {
             console.warn(`Netstorm: 알 수 없는 펼침 메뉴 '${target}' 입니다.`);
             return false;
         }
+        return this._showPopup(target, items, point);
+    }
+
+    // 항목 정의로 펼침 메뉴를 만들어 point 에 연다. 옵션·도움말과 homepage.js 의 2차 메뉴가 함께 쓴다. (2026-12-30 WB04-E3073: _openPopup 에서 분리)
+    _showPopup(target, items, point) {
         const popup = new PopupMenu({
             resources: this._resources,
             screen: { width: this._mainMenu.width, height: this._mainMenu.height },
@@ -3415,6 +3483,10 @@ export class Netstorm {
         const name = String(command.name).toLowerCase();
         if (name === 'f1help') {
             this._openHelp('F1Help');
+        } else if (name === HOMEPAGE_ITEM_COMMAND.toLowerCase()) {
+            this._homepage?.runItem(command.argument);
+        } else if (name === 'knowledge') {
+            this._openMainMenuKnowledge();
         } else if (name === 'technicalhelp' && this.platform.extensions.invoke('presentation.technicalHelp', () => false, this)) {
             // 실제 제공자가 같은 게임 화면에서 창을 연다.
         } else if (name === 'toggle') {
@@ -3428,6 +3500,23 @@ export class Netstorm {
             console.info(`Netstorm: 펼침 메뉴 명령 '${command.name}' 은(는) 아직 구현되지 않았습니다.`, command);
         }
         this._displayDirty = true;
+    }
+
+    // 메인 메뉴 도움말 ▸ 지식 창을 연다. 게임 중 F6 과 같은 카드이며 모든 유닛을 활성으로 보인다. 유닛을 누르면 그 도움말을 열고, 도움말의 Back 은 이 창으로 돌아온다.
+    // 미션이 있으면 F6 창을 쓰므로 열지 않는다. 열었으면 true 다. (2026-12-30 WB04-E3072, 사용자 요청 WB-KNOW-1·2)
+    _openMainMenuKnowledge() {
+        const menu = this._mainMenu, storage = this._surfaceStorage;
+        if (!menu || this._state !== AppState.MAIN_MENU || this._campaignWorld || !storage || !this._gameAssets || !this._gameData || !this._clientColorSort?.mapsReady) return false;
+        const back = () => this._openMainMenuKnowledge();
+        const dialog = new MainMenuKnowledge({ game: this._gameAssets, data: this._gameData, fonts: this._resources.fonts, paletteScreen: this._clientPaletteScreen, colorSort: this._clientColorSort, types: storage.types,
+            templeProduct: this._clientGameplay.gameAux().templeProductType, checking: () => this._clientGameplay.aiDebug().checking().value }, {
+            screen: { width: menu.width, height: menu.height }, language: () => originalLanguageNumber(this._gameData?.language ?? this.options.language), translate: (value) => this._menuLabel(value),
+            sound: (name) => this._audio?.playSound(name), poll: (code) => this._clientInputPoll.poll(code), now: () => this._gameClock.wallSeconds(), changed: () => { menu.dirty = true; this._displayDirty = true; },
+            onType: (type) => { const display = this._helpTypeDisplay(type); this._openHelp(storage.types[type].name.split('\0', 1)[0] + this._resources.translate('Type'), display.information, display.picture, back); },
+            onTheme: () => { this._openHelp('themeHelp', null, null, back); },
+            onClose: () => { if (menu.dialog === dialog) menu.setDialog(null); },
+        });
+        menu.setDialog(dialog); this._displayDirty = true; return true;
     }
 
     // 확인이 끝난 Reset All 을 실행한다: 게임 소유 저장 항목을 지우고 현재 앱을 정리한 다음 페이지를 다시 불러온다. 확인은 게임 안 Tell 창(`Patch1101.ResetAll`)이 받고
@@ -3670,7 +3759,7 @@ export class Netstorm {
     }
 
     // 스크립트 명령(본문의 `<$이름,인자>` 와 버튼 명령 공통) 하나를 실행한다. Config 는 `키=값` 을 게임 데이터 설정에 쓰고(설정·진행 저장소로 이어짐), Warning 은 콘솔에 남긴다.
-    // 아직 연결하지 않은 명령은 안내만 한다. 실행했으면 true 이다. (2026-10-30 WB03-J)
+    // 연결하지 않은 명령은 안내만 한다. 실행했으면 true 이다. (2026-10-30 WB03-J)
     _runScriptCommand(command) {
         const name = String(command.name).toLowerCase();
         // 호스트 편집 명령은 동일한 본문/단추 경계에서 실행한다.
@@ -3850,15 +3939,18 @@ export class Netstorm {
     _resolveHelpType(topic) {
         const source = this._helpTypeSource(); if (!source || !this._resources || !this._gameData || !this._gameAssets) return null;
         let stem = String(topic ?? '').split('\0', 1)[0]; if (!stem || stem.length >= 80) return null;
+        // 주제 이름 끝의 type·help 접미사를 대소문자 구분 없이 떼어 낸다.
         for (const suffix of ['type', 'help']) if (stem.length >= suffix.length && stem.slice(-suffix.length).toLowerCase() === suffix) stem = stem.slice(0, -suffix.length);
         const types = source.types, nameOf = (record) => String(record.name ?? '').split('\0', 1)[0].toLowerCase();
         let found = -1;
+        // 원래 이름과 sun·wind를 붙인 이름을 차례로 시도해 유닛 타입 번호를 찾는다.
         for (const pattern of [stem, `sun${stem}`, `wind${stem}`]) { found = types.findIndex((record) => nameOf(record) === pattern.toLowerCase()); if (found >= 0) break; }
         if (found < 1 || found >= 256 || found >= types.length) return null;
         return this._helpTypeDisplay(found);
     }
 
-    _openHelp(topic, information = null, picture = null) {
+    // back 은 첫 주제에서 Back 으로 닫을 때 직전 팝업 대신 부를 함수다(메인 메뉴 지식 창으로 돌아가기, 2026-12-30 WB04-E3072).
+    _openHelp(topic, information = null, picture = null, back = null) {
         if (!this._mainMenu || !this._gameData || !this._resources) return false;
         const open = this._mainMenu.dialog;
         if (open instanceof HelpWindow && !open.closed) {
@@ -3874,7 +3966,7 @@ export class Netstorm {
             now: () => this._frameSeconds,
             resolveType: (name) => this._resolveHelpType(name),
             // 첫 주제에서 Back 으로 닫으면 직전 팝업 명령(F6 지식 창 등)을 같은 문자열 토큰 인자로 다시 큐에 올린다(원본 QuickHelpControl: popup.command/Argument). (2026-11-22 WB04-E1237)
-            onBackToPopup: () => { const popup = this._clientHelpPopup; if (!popup?.command || !this._clientInputQueue) return; const token = this._clientChatWindows.store(String.fromCharCode(...popup.argumentBytes())); this._clientInputQueue.pushCommand(popup.command, token, token); },
+            onBackToPopup: () => { if (back) { back(); return; } const popup = this._clientHelpPopup; if (!popup?.command || !this._clientInputQueue) return; const token = this._clientChatWindows.store(String.fromCharCode(...popup.argumentBytes())); this._clientInputQueue.pushCommand(popup.command, token, token); },
             onClose: () => {
                 if (this._mainMenu?.dialog === result.window) this._mainMenu.setDialog(null);
                 this._displayDirty = true;
@@ -4029,7 +4121,7 @@ export class Netstorm {
     // 메인 메뉴를 45초 동안 건드리지 않으면 Auto-Demo 옵션이 켜진 경우 DemoStormRages 데모를 시작한다(원본 `004cee80` 무활동 감시). 대화창·펼침 메뉴가 열려 있거나 포인터가 움직이면 기한을 다시 잡고, 미션 중에는 감시를 해제해 돌아올 때 새로 잡는다. (2026-11-20 WB04-E1092)
     _idleMainMenuActivity() {
         const menu = this._mainMenu, settings = this._settings, state = this._mainMenuActivity;
-        if (!menu || !settings || this._campaignDisplayActive()) { state.armed = false; return; }
+        if (!menu || !settings || this._campaignDisplayActive() || this._accessibility?.focused) { state.armed = false; return; }
         const now = () => this.platform.extensions.invoke('mainMenu.activityNow', () => this._frameSeconds, this), here = this._input.pointer;
         if (!state.armed) { state.armed = true; state.deadline = now() + 45; state.pointer = { x: here.x, y: here.y }; }
         let demo = false;
@@ -4139,7 +4231,7 @@ export class Netstorm {
         const gate = this._clientGuide?.current()?.runtime.gate;
         if (gate?.scriptPaused) { this._gameClock?.popGamePause(); gate.scriptPaused = 0; }
         this._closeCampaignPopups(); this._clientGuide?.close(); this._releaseCampaignWorld();
-        // 単独ミッションを直接返却した後は、既に存在しない World のゲーム中状態を残さない。
+        // 단독 미션을 직접 반납한 뒤에는 이미 없는 World의 게임 중 상태를 남기지 않는다.
         const phase = this._clientLocal?.state().phase;
         if (phase?.[0] === 14) phase[0] = 0;
         this._mainMenu?.setDialog(null); this._ensureSurface(); if (this._mainMenu) this._mainMenu.dirty = true; this._displayDirty = true; this._applyCursor(); return true;
@@ -4877,6 +4969,7 @@ export class Netstorm {
     // 닫는 길은 `Tell,Blank` 단추와 같은 `_onDialogCommand` 라서 창 종료 명령(OnExit)과 Reset All 확인 해제도 그대로 따른다. (2026-11-23 WB04-E1264)
     _escapeCloseTell() {
         const dialog = this._mainMenu?.dialog ?? null;
+        if (dialog instanceof MainMenuKnowledge) { dialog.close(); return true; } // 메인 메뉴의 지식 창도 Esc 로 닫는다. (2026-12-30 WB04-E3072)
         if (!dialog || dialog !== this._tellDialog || this._tellBriefing === true || this._mainMenu?.popup) return false;
         this._onDialogCommand({ name: 'Tell', argument: 'Blank' });
         return true;
@@ -4947,7 +5040,7 @@ export class Netstorm {
                 event.preventDefault();
                 // 원본 OpenQuickHelpWindow(QuickHelpControl.cpp:50~53)는 현재 모달이 도움말이 아니면(Tell·브리핑·확인 창이 열려 있으면) 열지 않고, 열 때 먼저 팝업을 닫는다.
                 // 이전에는 열린 Tell 창을 $OnExit 없이 도움말로 바꿔치웠다. (2026-11-22 WB04-E1235)
-                if (!event.repeat && (!this._mainMenu.dialog || this._mainMenu.dialog instanceof HelpWindow)) { this._mainMenu.closePopup?.(); this._openHelp('F1Help'); }
+                if (!event.repeat && (!this._mainMenu.dialog || this._mainMenu.dialog instanceof HelpWindow || this._mainMenu.dialog instanceof MainMenuKnowledge)) { if (this._mainMenu.dialog instanceof MainMenuKnowledge) this._mainMenu.dialog.close(); this._mainMenu.closePopup?.(); this._openHelp('F1Help'); }
             } else if (this._mainMenu.dialog instanceof HelpWindow && this._mainMenu.dialog.keyDown(event.code)) {
                 this._mainMenu.dirty = true;
             }
@@ -5100,7 +5193,9 @@ export class Netstorm {
     // 실패한 프레임을 다시 실행하지 않으며 정상 종료·숨김·고정 시각의 예약 규칙은 그대로 따른다. (2026-11-26 사용자 결정, WB04-E1338)
     _runFrameSafely(now) {
         try {
-            return this._onFrame(now);
+            const result = this._onFrame(now);
+            this._accessibility?.update(); // 어느 화면이든 프레임마다 접근성 층을 맞춘다. (2026-12-30 WB04-E3074)
+            return result;
         } catch (error) {
             this._reportFrameError(error, now);
         }
