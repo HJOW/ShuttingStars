@@ -9,9 +9,9 @@
 
 // 아래 세 값은 `tools/make-pwa.js` 가 `npm run build` 때 다시 쓴다. 직접 고치지 않는다.
 // <생성>
-const VERSION = 'c560813f9fcb0a88';
-const BUNDLE_SHA256 = 'e1b5327d57ce9e0e3a7b326eead007863716c0c106531a725ad09d1283cbab85';
-const MANIFEST_SHA256 = '58c3f285f58d48cfce37c05587f663ceb7dbeb1afd1d57536c5a6409dae9de19';
+const VERSION = 'f91c1bbbae5a2d8b';
+const BUNDLE_SHA256 = 'a46187032ecb0c2eb717719f5184132859206fa1af35f5177e480b7c1367a6e2';
+const MANIFEST_SHA256 = '7991dd1a021af06bb91155213f27e271f975199d655dc005af8598cf7958d09c';
 // </생성>
 
 // 이 워커가 맡는 폴더 주소이다(예: https://…/etc/netstorm/). (2026-12-31 WB04-E3081)
